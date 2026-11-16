@@ -29,6 +29,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.15.1 release notes（`f6b8f05`）
 - **changelog**：refresh commit records after v2.15.0（`3862ca9`）
 <!-- changelog:auto:end -->
 
