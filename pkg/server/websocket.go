@@ -112,6 +112,7 @@ func (s *websocketServer) Handle(
 				clog.With("event", "server.websocket.upgrade.failed", "error", err).Debug("websocket upgrade failed")
 				return nil, err
 			}
+			client.metrics, client.operation = s.hub.metrics, operation
 			if !s.hub.serve(client) {
 				if closeErr := client.Close(); closeErr != nil {
 					clog.With("event", "server.websocket.close.failed", "error", closeErr).Error("websocket connection close failed")
@@ -139,6 +140,8 @@ type websocketHub struct {
 	done chan struct{}
 	// doneOnce 确保完成信号只关闭一次。
 	doneOnce sync.Once
+	// metrics 记录连接与消息指标，nil 时不记录；由 Runtime 在注册端点前设置。
+	metrics *websocketMetrics
 }
 
 // newWebSocketHub 创建独立连接集合，确保不同 Runtime 之间没有全局状态。
@@ -158,8 +161,11 @@ func (h *websocketHub) serve(client *websocketClient) bool {
 	}
 	h.clients[client] = struct{}{}
 	h.mu.Unlock()
+	client.connectedAt = time.Now()
+	client.metrics.connectionOpened(client.metricsContext(), client.operation)
 	go func() {
 		defer func() {
+			client.recordClosed()
 			h.mu.Lock()
 			delete(h.clients, client)
 			done := h.stopping && len(h.clients) == 0

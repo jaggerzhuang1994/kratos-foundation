@@ -20,7 +20,7 @@
 | 00 总览 | [平台总览](grafana/dashboards/foundation-fleet.json) | 哪些告警在触发，哪个应用、Pod/节点、数据库、Redis、消费组或网关下游有症状？ | `foundation-fleet-overview` |
 | 10 服务 | [服务详情](grafana/dashboards/foundation-service.json) | 这个服务的 HTTP/gRPC RED、消费者、Job、Runtime 哪里不好？ | `ack-service-overview` |
 | 10 服务 | [网关详情](grafana/dashboards/foundation-gateway.json) | 哪个路由在报错或被限流，哪个下游拖垮了网关？ | `foundation-gateway` |
-| 10 服务 | [应用组件](grafana/dashboards/foundation-components.json) | 是哪个端点、Cache、Job、Lock、OSS 或 Go 进程的问题？ | `ack-application-components` |
+| 10 服务 | [应用组件](grafana/dashboards/foundation-components.json) | 是哪个端点、Cache、Job、Lock、OSS、WebSocket 或 Go 进程的问题？ | `ack-application-components` |
 | 20 中间件 | [数据库详情](grafana/dashboards/foundation-database.json) | MySQL 是否饱和、慢查询或复制落后，是哪个应用占满连接？ | `foundation-database` |
 | 20 中间件 | [Redis 详情](grafana/dashboards/foundation-redis.json) | Redis 内存、逐出、延迟、连接是否异常，是哪个应用在等待连接池？ | `foundation-redis` |
 | 20 中间件 | [队列与 Kafka 详情](grafana/dashboards/foundation-messaging.json) | 哪个队列/消费组在积压，哪个消费者在重试或进死信？ | `foundation-messaging` |

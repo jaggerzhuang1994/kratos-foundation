@@ -7,7 +7,7 @@
 | 00 总览 | 平台总览 | [foundation-fleet.json](grafana/dashboards/foundation-fleet.json)，`foundation-fleet-overview` | 当前告警、应用症状与健康表、K8s（未就绪 Pod、近 1h 重启、节点 NotReady/压力）、数据库、Redis、队列与 Kafka、网关质量 |
 | 10 服务 | 服务详情 | [foundation-service.json](grafana/dashboards/foundation-service.json)，`ack-service-overview` | 负载识别；HTTP/gRPC RED、就绪、异常端点；消费者、Job、Runtime 分区；接入诊断 |
 | 10 服务 | 网关详情 | [foundation-gateway.json](grafana/dashboards/foundation-gateway.json)，`foundation-gateway` | 入口 RED 与 429 比例、按路由诊断、按下游（client_requests）错误率/延迟与非 2xx 原因 |
-| 10 服务 | 应用组件 | [foundation-components.json](grafana/dashboards/foundation-components.json)，`ack-application-components` | Server、Client、Cache、Job、Lock、OSS、Runtime |
+| 10 服务 | 应用组件 | [foundation-components.json](grafana/dashboards/foundation-components.json)，`ack-application-components` | Server、Client、Cache、Job、Lock、OSS、Runtime、WebSocket |
 | 20 中间件 | 数据库详情 | [foundation-database.json](grafana/dashboards/foundation-database.json)，`foundation-database` | mysqld_exporter 服务端；各应用客户端汇总；连接池与 SQL 操作（原组件页 Database 区块） |
 | 20 中间件 | Redis 详情 | [foundation-redis.json](grafana/dashboards/foundation-redis.json)，`foundation-redis` | redis_exporter 服务端；各应用客户端汇总；连接池与调用（原组件页 Redis 区块） |
 | 20 中间件 | 队列与 Kafka 详情 | [foundation-messaging.json](grafana/dashboards/foundation-messaging.json)，`foundation-messaging` | 症状卡片；共享 Queue 库存与 Kafka Lag（原共享页）；Queue/Kafka 应用处理（原组件页区块） |

@@ -11,6 +11,7 @@
 ### 新增
 
 - **`WorkerConfig.DisableStats` / `StatsTimeout`**：控制 Worker 自动注册积压统计与单次采集上限；`DisableProcessing` 时仍注册，暂停消费期间也能看到积压。
+- **服务端 WebSocket 指标**：Foundation WebSocket 端点自动记录在线连接（`server_websocket_connections`）、连接存活时长与关闭原因（`server_websocket_connection_duration_seconds`，`close_reason`）、收发消息数与载荷字节、单条 `OnMessage` 耗时及在途消息已满时的背压等待次数，标签 `operation` 为端点操作名；握手结果仍由 HTTP 请求指标记录（成功为 101）。自带的应用组件面板新增「08 · WebSocket」分区。只新增指标，没有新增告警。
 - **`queue.StatsCapability`**：Store 只转发统计时用 `CanReportStats()` 说明能否真正提供统计；数据库 Store 按 Repo 是否实现 `StatsProvider` 判断，不支持时 Worker 不注册，避免持续报采集失败。
 
 ### 变更
