@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/go-kratos/kratos/v2/transport"
@@ -101,7 +102,8 @@ func TestInstrumentHTTPRecordsStatusAndKeepsResponse(t *testing.T) {
 		}
 	}
 	got := clientRequests(t, provider)
-	want := map[string]float64{"http /merchant-callback/POST 200": 2, "http /merchant-callback/POST 404": 1, "http /merchant-callback/POST 503": 1}
+	// 默认 operation 是脱敏后的路径：/notify/123 记为 notify/{id}，查询串不进标签
+	want := map[string]float64{"http /merchant-callback/notify/{id} 200": 2, "http /merchant-callback/notify/{id} 404": 1, "http /merchant-callback/notify/{id} 503": 1}
 	for key, value := range want {
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v (all: %v)", key, got[key], value, got)
@@ -110,7 +112,7 @@ func TestInstrumentHTTPRecordsStatusAndKeepsResponse(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("unexpected series: %v", got)
 	}
-	if n := histogramCount(t, provider, "/merchant-callback/POST"); n != 4 {
+	if n := histogramCount(t, provider, "/merchant-callback/notify/{id}"); n != 4 {
 		t.Errorf("duration samples = %d, want 4", n)
 	}
 }
@@ -162,7 +164,7 @@ func TestInstrumentHTTPDefaultsAndValidation(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	if got := clientRequests(t, provider)["http /exchange/GET 200"]; got != 1 {
-		t.Fatalf("empty operation should fall back to method: %v", clientRequests(t, provider))
+		t.Fatalf("empty operation and empty path should fall back to method: %v", clientRequests(t, provider))
 	}
 
 	for _, name := range []string{"", " node", "a/b"} {
@@ -205,5 +207,70 @@ func TestInstrumentGRPCRecordsStatus(t *testing.T) {
 		if got[key] != 1 {
 			t.Errorf("%s = %v, all: %v", key, got[key], got)
 		}
+	}
+}
+
+// 默认 operation 取 URL 路径并逐段脱敏：ID、地址、密钥类的段不进标签，方法名、固定路径保留。
+func TestInstrumentHTTPSanitizesDefaultPath(t *testing.T) {
+	cases := []struct {
+		name, method, path, want string
+	}{
+		{"root falls back to method", http.MethodPost, "/", "POST"},
+		{"fixed path kept", http.MethodGet, "/api/v3/ticker/price", "api/v3/ticker/price"},
+		{"numeric id", http.MethodGet, "/orders/123456/items", "orders/{id}/items"},
+		{"uuid", http.MethodGet, "/tasks/3f2504e0-4f89-11d3-9a0c-0305e82c3301", "tasks/{id}"},
+		{"evm tx hash", http.MethodGet, "/tx/0x45ffd48fa48a1710a8db53adc80cdaec0fe4924e2490cef6336dcc0ad705768c", "tx/{id}"},
+		{"api key in path", http.MethodPost, "/v2/k3yWith1Digits0000", "v2/{token}"},
+		{"tron address", http.MethodGet, "/v1/accounts/TLyqzVGLV1srkB7dToTAEqgDSfPtXRJZYH", "v1/accounts/{token}"},
+		{"long opaque without digit", http.MethodGet, "/hook/abcdefghijklmnopqrstuvwxyzABCDEF", "hook/{token}"},
+		{"method name kept", http.MethodPost, "/rpc/getBlockByNumber", "rpc/getBlockByNumber"},
+		{"trailing slash trimmed", http.MethodGet, "/status/", "status"},
+	}
+	provider := instrumentProvider(t)
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	rt, err := client.InstrumentHTTP(provider, next, client.HTTPInstrumentation{Name: "node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(tc.method, "http://node.invalid"+tc.path+"?apikey=secret", nil)
+			if _, err := rt.RoundTrip(req); err != nil {
+				t.Fatal(err)
+			}
+			key := "http /node/" + tc.want + " 200"
+			if got := clientRequests(t, provider)[key]; got != 1 {
+				t.Fatalf("%s = %v, all: %v", key, got, clientRequests(t, provider))
+			}
+		})
+	}
+	for key := range clientRequests(t, provider) {
+		if strings.Contains(key, "secret") || strings.Contains(key, "k3yWith1Digits") || strings.Contains(key, "TLyqz") {
+			t.Fatalf("sensitive value leaked into operation: %s", key)
+		}
+	}
+}
+
+// 显式 Operation 优先于路径，原样使用。
+func TestInstrumentHTTPExplicitOperationWins(t *testing.T) {
+	provider := instrumentProvider(t)
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	rt, err := client.InstrumentHTTP(provider, next, client.HTTPInstrumentation{
+		Name:      "merchant-callback",
+		Operation: func(r *http.Request) string { return r.Method },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "https://merchant.example/any/path/987", nil)
+	if _, err := rt.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	if got := clientRequests(t, provider)["http /merchant-callback/POST 200"]; got != 1 {
+		t.Fatalf("explicit operation ignored: %v", clientRequests(t, provider))
 	}
 }

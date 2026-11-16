@@ -306,8 +306,18 @@ flowchart TD
 现有面板与「下游调用」告警无需修改即可覆盖：
 
 ```go
-// 商户回调：operation 为 /merchant-callback/POST
-rt, err := client.InstrumentHTTP(metricsProvider, transport, client.HTTPInstrumentation{Name: "merchant-callback"})
+// 第三方 REST 接口：默认 operation 是脱敏后的路径，如 GET /api/v3/orders/123 记为 /exchange/api/v3/orders/{id}
+exchangeRT, err := client.InstrumentHTTP(metricsProvider, nil, client.HTTPInstrumentation{Name: "exchange"})
+if err != nil {
+    return err
+}
+exchangeClient := &http.Client{Transport: exchangeRT}
+
+// 商户回调：路径由商户决定（每个商户一个），必须给固定的 Operation，记为 /merchant-callback/POST
+rt, err := client.InstrumentHTTP(metricsProvider, transport, client.HTTPInstrumentation{
+    Name:      "merchant-callback",
+    Operation: func(r *http.Request) string { return r.Method },
+})
 if err != nil {
     return err
 }
@@ -331,8 +341,10 @@ if err != nil {
 conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(interceptor))
 ```
 
-- `operation` 固定为 `/<Name>/<操作>`：告警按第一段归为一个下游（`downstream`），所以 `Name` 必填、不能含 `/`。HTTP 的第二段默认是请求方法，`Operation` 返回空串时同样回退到方法。
-  两段都必须是固定的低基数值，不能放完整 URL、路径参数、商户地址或 ID。
+- `operation` 固定为 `/<Name>/<操作>`：告警按第一段归为一个下游（`downstream`），所以 `Name` 必填、不能含 `/`。
+- HTTP 的操作默认是 URL 路径（不含查询串），逐段脱敏：纯数字、UUID、`0x` 开头的十六进制段记为 `{id}`；长度至少 16 且含数字、或长度至少 32 的段（API Key、链上地址等）记为 `{token}`；
+  全字母的方法名（`getBlockByNumber`）不受影响。路径为空或 `/`（JSON-RPC 常见）时回退为请求方法。脱敏只覆盖上述形态，不保证识别所有敏感段：路径里放了较短密钥的下游应提供 `Operation`。
+- `Operation` 返回的值优先于路径、原样使用（不再脱敏），必须是固定的低基数值。路径由外部决定的下游（商户回调等）必须提供，否则序列数随商户数增长。
 - `code`：HTTP 为实际响应状态码（非 2xx 也按原值记录，调用方拿到的仍是原响应和 nil 错误）；网络错误按框架错误归一化计入（取消 499、超时 504、其他 500）。
   gRPC 状态经同一套归一化换算为 HTTP 状态码，与 Factory 客户端一致（例如 NotFound 为 404，没有结构化详情的 Unavailable 为 500）。
 - 只记录指标：不改变请求、响应和错误，不重试、不加超时、不做链路追踪与访问日志；这些仍由调用方负责。每次 HTTP `RoundTrip` 记一次，`http.Client` 跟随重定向时每一跳各记一次。

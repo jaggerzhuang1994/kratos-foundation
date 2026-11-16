@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	kratoserrors "github.com/go-kratos/kratos/v2/errors"
@@ -20,13 +21,16 @@ type HTTPInstrumentation struct {
 	// Name 是下游名称（如 merchant-callback、eth-node），作为指标 operation 的第一段，告警与面板按它归为一个下游。
 	// 必填，不能含 "/" 或首尾空白；必须是固定的低基数值，不能放商户地址、ID 等。
 	Name string
-	// Operation 可选，返回 operation 第二段（如 JSON-RPC 方法名）；为空或返回空串时使用请求方法（GET、POST）。
-	// 返回值同样必须低基数：不要返回完整 URL、路径参数或查询串。
+	// Operation 可选，返回 operation 第二段（如 JSON-RPC 方法名），原样使用、不再脱敏，必须是固定的低基数值。
+	// 为 nil 或返回空串时使用脱敏后的 URL 路径（见 InstrumentHTTP）；路径为空或 "/" 时使用请求方法（GET、POST）。
+	// 路径由外部决定的下游（商户回调等，每个商户一个路径）必须提供 Operation，否则序列数随商户数增长。
 	Operation func(*http.Request) string
 }
 
 // InstrumentHTTP 包装 next，让每次 RoundTrip 写入与 Factory 客户端相同的 client_requests_code_total、
 // client_requests_seconds（kind=http，operation=/<Name>/<操作>，code 为 HTTP 状态码）。
+// 默认的操作是 URL 路径（不含查询串），逐段脱敏后使用：纯数字、UUID、0x 开头的十六进制段记为 {id}；
+// 长度至少 16 且含数字、或长度至少 32 的段（API Key、链上地址等）记为 {token}。例如 /v2/<key> 记为 /eth-node/v2/{token}。
 // next 为 nil 时使用 http.DefaultTransport。只记录指标：不改变请求、响应与错误，不重试、不加超时、不做链路追踪。
 // 网络错误按框架错误归一化计入状态码（取消 499、超时 504、其他 500）；非 2xx 响应按实际状态码计入，调用方仍拿到原响应。
 // 同一个 Provider 上多次调用共用同一组指标；返回的 RoundTripper 可并发使用。
@@ -112,12 +116,37 @@ func (t *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 		operation = t.instrumentation.Operation(req)
 	}
 	if operation == "" {
+		operation = sanitizePath(req.URL.Path)
+	}
+	if operation == "" {
 		operation = req.Method
 	}
 	_, _ = handler(transport.NewClientContext(req.Context(), &instrumentTransporter{
 		kind: transport.KindHTTP, operation: "/" + t.instrumentation.Name + "/" + operation,
 	}), req)
 	return resp, err
+}
+
+var (
+	// idSegment 匹配记为 {id} 的路径段：纯数字、UUID、0x 开头的十六进制（交易哈希、EVM 地址）。
+	idSegment = regexp.MustCompile(`^(?:[0-9]+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|0[xX][0-9a-fA-F]+)$`)
+	// hasDigit 用于区分 getBlockByNumber 这类全字母的方法名与含数字的密钥、地址。
+	hasDigit = regexp.MustCompile(`[0-9]`)
+)
+
+// sanitizePath 把 URL 路径逐段脱敏，返回不带前导 "/" 的结果；路径为空或只有 "/" 时返回空串，由调用方回退为请求方法。
+// 只做标签基数与密钥保护，不保证区分所有业务路径：同模式的不同路径会合并为一条序列。
+func sanitizePath(path string) string {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	for i, segment := range segments {
+		switch {
+		case idSegment.MatchString(segment):
+			segments[i] = "{id}"
+		case len(segment) >= 32 || (len(segment) >= 16 && hasDigit.MatchString(segment)):
+			segments[i] = "{token}"
+		}
+	}
+	return strings.Join(segments, "/")
 }
 
 // instrumentTransporter 只给指标中间件提供 kind 与 operation（Kratos 指标中间件只读这两个方法）。
