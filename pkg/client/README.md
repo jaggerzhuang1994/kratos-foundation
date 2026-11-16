@@ -299,6 +299,61 @@ flowchart TD
 
 共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
 
+## 不经过 Factory 的调用计入指标
+
+业务自行创建的 `http.Client`、go-ethereum `rpc` 客户端或原生 `grpc.ClientConn` 不经过 Factory 的中间件链，默认没有 `client_requests_*`。
+`InstrumentHTTP` / `InstrumentGRPC` 让这些调用写入同一组指标（同名计数器与直方图、相同的 `kind`、`operation`、`code`、`reason` 标签），
+现有面板与「下游调用」告警无需修改即可覆盖：
+
+```go
+// 第三方 REST 接口：默认 operation 是脱敏后的路径，如 GET /api/v3/orders/123 记为 /exchange/api/v3/orders/{id}
+exchangeRT, err := client.InstrumentHTTP(metricsProvider, nil, client.HTTPInstrumentation{Name: "exchange"})
+if err != nil {
+    return err
+}
+exchangeClient := &http.Client{Transport: exchangeRT}
+
+// 商户回调：路径由商户决定（每个商户一个），必须给固定的 Operation，记为 /merchant-callback/POST
+rt, err := client.InstrumentHTTP(metricsProvider, transport, client.HTTPInstrumentation{
+    Name:      "merchant-callback",
+    Operation: func(r *http.Request) string { return r.Method },
+})
+if err != nil {
+    return err
+}
+callbackClient := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+
+// JSON-RPC 节点：第二段由调用方给出固定的低基数名称，例如按链区分
+nodeRT, err := client.InstrumentHTTP(metricsProvider, nil, client.HTTPInstrumentation{
+    Name:      "eth-node",
+    Operation: func(*http.Request) string { return "rpc" },
+})
+if err != nil {
+    return err
+}
+rpcClient, err := rpc.DialOptions(ctx, endpoint, rpc.WithHTTPClient(&http.Client{Transport: nodeRT}))
+
+// 原生 gRPC：operation 为 /tron-node/protocol.Wallet/GetNowBlock
+interceptor, err := client.InstrumentGRPC(metricsProvider, "tron-node")
+if err != nil {
+    return err
+}
+conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(interceptor))
+```
+
+- `operation` 固定为 `/<Name>/<操作>`：告警按第一段归为一个下游（`downstream`），所以 `Name` 必填、不能含 `/`。
+- HTTP 的操作默认是 URL 路径（不含查询串），逐段脱敏：纯数字、UUID、`0x` 开头的十六进制段记为 `{id}`；长度至少 16 且含数字、或长度至少 32 的段（API Key、链上地址等）以及非法 UTF-8 的段记为 `{token}`；
+  其余含 4 个及以上数字的段（订单号、日期）记为 `{id}`。全字母的方法名（`getBlockByNumber`）与 `v1`、`eth2` 这类只含一两个数字的段不受影响。路径为空或 `/`（JSON-RPC 常见）时回退为请求方法。脱敏只覆盖上述形态，不保证识别所有敏感段：路径里放了较短密钥的下游应提供 `Operation`。
+- `Operation` 返回的值优先于路径、原样使用（不再脱敏，非法 UTF-8 字节替换为 `?`），必须是固定的低基数值；它会被并发调用，不能修改请求。路径由外部决定的下游（商户回调等）必须提供，否则序列数随商户数增长。
+- `code`：HTTP 的 4xx、5xx 按实际状态码记录（调用方拿到的仍是原响应和 nil 错误）；1xx、3xx 不算失败，与 2xx 一样记为 200；网络错误按框架错误归一化计入（取消 499、超时 504、其他 500）。
+  耗时截止到收到响应头，不含调用方读取响应体的时间，大响应体下载的耗时会偏低。
+  gRPC 状态经同一套归一化换算为 HTTP 状态码，与 Factory 客户端一致（例如 NotFound 为 404，没有结构化详情的 Unavailable 为 500）。
+- 只记录指标：不改变请求、响应和错误，不重试、不加超时、不做链路追踪与访问日志；这些仍由调用方负责。每次 HTTP `RoundTrip` 记一次，`http.Client` 跟随重定向时每一跳各记一次。
+- 只写 `client_requests_*`（每次实际请求），不写 `client_calls_*`：调用方自己重试时，告警退回按 `client_requests_*` 统计。
+- `InstrumentHTTP` 的 `next` 为 nil 时使用 `http.DefaultTransport`；返回的 RoundTripper 可并发使用，`next` 的连接池仍由调用方所有，
+  `http.Client.CloseIdleConnections()` 会转发给 `next`。`InstrumentGRPC` 只覆盖 Unary 调用，流式调用不记录。
+- 同一个 Provider 上可多次调用，共用同一组指标。
+
 ## 可运行的组合用例
 
 参见[核心组件集成用例](../../test/README.md)，从仓库根目录运行 `make test-components`，覆盖配置、SQLite 事务与 HTTP 客户端组合的成功、失败及资源释放场景。
