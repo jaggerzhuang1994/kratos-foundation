@@ -160,7 +160,9 @@ func newHTTPServerOptions(
 	}
 	opts = append(opts, http.ErrorEncoder(foundationhttp.Encoder()))
 	// 请求体上限在路由前生效，解码器把读取超限识别为 413；业务 option 在后仍可覆盖解码器。
-	opts = append(opts, http.Filter(newRequestBodyLimits(conf.GetRequestBody()).filter), http.RequestDecoder(decodeRequest))
+	// http.Filter 是覆盖式选项，框架的 filter 必须放在同一次调用里：最外层记录实际写出的状态码供请求指标使用。
+	// 业务 option 再传 http.Filter 会覆盖这两个 filter，此时请求指标的 HTTP 状态码退回按错误推导。
+	opts = append(opts, http.Filter(recordResponseStatus, newRequestBodyLimits(conf.GetRequestBody()).filter), http.RequestDecoder(decodeRequest))
 	opts = append(opts, spec.http.options...)
 	opts = append(opts, http.Middleware(middlewares.build(spec.http.middlewares)...))
 	return opts

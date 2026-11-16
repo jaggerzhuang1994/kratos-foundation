@@ -4,13 +4,15 @@ import (
 	"context"
 	"io"
 	"net/http"
+
+	metricsmiddleware "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/metrics"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// withRequestLifetime 使资源关闭同时取消 Invoke、Do 和响应体读取，不重放请求。
+// withRequestLifetime 使资源关闭同时取消 Invoke、Do 和响应体读取，不重放请求；收到响应时向客户端指标登记原始状态码。
 // 取消函数必须保留到 Body.Close；RoundTrip 返回只表示收到响应头，不能提前取消正文。
 func withRequestLifetime(lifetime context.Context, transport http.RoundTripper) http.RoundTripper {
 	return roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -25,6 +27,8 @@ func withRequestLifetime(lifetime context.Context, transport http.RoundTripper) 
 			release()
 			return response, err
 		}
+		// 把原始状态码交给客户端指标中间件：Invoke 把非 2xx 转成错误、把 2xx 都当成功，中间件自己拿不到原始状态码
+		metricsmiddleware.SetHTTPStatus(request.Context(), response.StatusCode)
 		if response.Body == nil {
 			release()
 			return response, nil
