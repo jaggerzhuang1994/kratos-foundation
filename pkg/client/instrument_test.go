@@ -91,7 +91,7 @@ func TestInstrumentHTTPRecordsStatusAndKeepsResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpClient := &http.Client{Transport: rt}
-	for _, code := range []int{200, 200, 404, 503} {
+	for _, code := range []int{200, 200, 201, 204, 404, 503} {
 		resp, err := httpClient.Post(server.URL+"/notify/123?code="+strconv.Itoa(code), "application/json", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,10 @@ func TestInstrumentHTTPRecordsStatusAndKeepsResponse(t *testing.T) {
 	}
 	got := clientRequests(t, provider)
 	// 默认 operation 是脱敏后的路径：/notify/123 记为 notify/{id}，查询串不进标签
-	want := map[string]float64{"http /merchant-callback/notify/{id} 200": 2, "http /merchant-callback/notify/{id} 404": 1, "http /merchant-callback/notify/{id} 503": 1}
+	want := map[string]float64{
+		"http /merchant-callback/notify/{id} 200": 2, "http /merchant-callback/notify/{id} 201": 1, "http /merchant-callback/notify/{id} 204": 1,
+		"http /merchant-callback/notify/{id} 404": 1, "http /merchant-callback/notify/{id} 503": 1,
+	}
 	for key, value := range want {
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v (all: %v)", key, got[key], value, got)
@@ -112,8 +115,8 @@ func TestInstrumentHTTPRecordsStatusAndKeepsResponse(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("unexpected series: %v", got)
 	}
-	if n := histogramCount(t, provider, "/merchant-callback/notify/{id}"); n != 4 {
-		t.Errorf("duration samples = %d, want 4", n)
+	if n := histogramCount(t, provider, "/merchant-callback/notify/{id}"); n != 6 {
+		t.Errorf("duration samples = %d, want 6", n)
 	}
 }
 
@@ -275,8 +278,8 @@ func TestInstrumentHTTPExplicitOperationWins(t *testing.T) {
 	}
 }
 
-// 1xx / 3xx 不是失败：http.Client 跟随重定向时每一跳都经过 RoundTrip，不能把 302 记成 5xx。
-func TestInstrumentHTTPRedirectIsNotFailure(t *testing.T) {
+// 每一跳都按原始状态码登记：http.Client 跟随重定向时 302 与最终的 304 各记一次，不能被改写成 200 或 5xx。
+func TestInstrumentHTTPRecordsRedirectHopsWithRawStatus(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/old" {
 			http.Redirect(w, r, "/new", http.StatusFound)
@@ -304,8 +307,8 @@ func TestInstrumentHTTPRedirectIsNotFailure(t *testing.T) {
 			t.Fatalf("redirect or 304 recorded as failure: %v", got)
 		}
 	}
-	if got["http /site/old 200"] != 1 || got["http /site/new 200"] != 1 {
-		t.Fatalf("redirect hops = %v, want old and new each recorded once as 200", got)
+	if got["http /site/old 302"] != 1 || got["http /site/new 304"] != 1 || len(got) != 2 {
+		t.Fatalf("redirect hops = %v, want old 302 and new 304 each recorded once", got)
 	}
 }
 

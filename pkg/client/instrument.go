@@ -6,10 +6,9 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
-	kratoserrors "github.com/go-kratos/kratos/v2/errors"
-	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	stdgrpc "google.golang.org/grpc"
 
@@ -35,21 +34,22 @@ type HTTPInstrumentation struct {
 // 长度至少 16 且含数字、或长度至少 32 的段（API Key、链上地址等）以及非法 UTF-8 的段记为 {token}；
 // 其余含 4 个及以上数字的段（订单号、日期等）记为 {id}。例如 /v2/<key> 记为 /eth-node/v2/{token}。
 // next 为 nil 时使用 http.DefaultTransport。只记录指标：不改变请求、响应与错误，不重试、不加超时、不做链路追踪。
-// 4xx、5xx 响应按实际状态码计入（调用方仍拿到原响应和 nil 错误）；1xx、3xx 不算失败，与 2xx 一样记为 200。
-// 网络错误按框架错误归一化计入状态码（取消 499、超时 504、其他 500）。耗时截止到收到响应头，不含调用方读取响应体的时间。
+// 拿到响应时 code 为原始 HTTP 状态码（201、204、302、304、404、503 等原样登记，调用方仍拿到原响应和 nil 错误）；
+// 没有响应的网络错误按框架错误归一化计入（取消 499、超时 504、其他 500）。注意 Factory 客户端的成功调用一律记为 200，
+// 按「code=~"2.."」统计成功率的查询两者一致。耗时截止到收到响应头，不含调用方读取响应体的时间。
 // 同一个 Provider 上多次调用共用同一组指标；返回的 RoundTripper 可并发使用，并把 CloseIdleConnections 转发给 next。
 func InstrumentHTTP(provider metrics.Provider, next http.RoundTripper, instrumentation HTTPInstrumentation) (http.RoundTripper, error) {
 	if err := validateDownstreamName(instrumentation.Name); err != nil {
 		return nil, err
 	}
-	observe, err := metricsmiddleware.Client(provider, nil)
+	recorder, err := metricsmiddleware.NewClientRecorder(provider)
 	if err != nil {
 		return nil, err
 	}
 	if next == nil {
 		next = http.DefaultTransport
 	}
-	return &instrumentedRoundTripper{next: next, observe: observe, instrumentation: instrumentation}, nil
+	return &instrumentedRoundTripper{next: next, recorder: recorder, instrumentation: instrumentation}, nil
 }
 
 // InstrumentGRPC 返回自行管理的 gRPC 连接（grpc.NewClient 等）用的 Unary 拦截器，写入与 Factory 客户端相同的
@@ -87,29 +87,20 @@ func validateDownstreamName(name string) error {
 type instrumentedRoundTripper struct {
 	// next 是实际发送请求的 RoundTripper，由调用方所有。
 	next http.RoundTripper
-	// observe 是框架 client 指标中间件（传入的配置为 nil，不会被关闭，始终非 nil）。
-	observe middleware.Middleware
+	// recorder 直接写入框架 client 指标，按原始状态码登记（Kratos 指标中间件只能从错误推导状态码）。
+	recorder *metricsmiddleware.ClientRecorder
 	// instrumentation 决定下游名与 operation。
 	instrumentation HTTPInstrumentation
 }
 
 func (t *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	var (
-		resp *http.Response
-		err  error
-	)
-	handler := t.observe(func(context.Context, any) (any, error) {
-		resp, err = t.next.RoundTrip(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode >= http.StatusBadRequest {
-			// 只给指标中间件看的状态错误：让 code 标签记录实际状态码，调用方拿到的仍是原响应和 nil 错误。
-			// 只构造 4xx / 5xx：错误归一化把 400–599 以外的状态码当作未知错误记为 500，重定向和 304 会被误报为失败。
-			return nil, kratoserrors.New(resp.StatusCode, "", "")
-		}
-		return nil, nil
-	})
+	started := time.Now()
+	resp, err := t.next.RoundTrip(req)
+	duration := time.Since(started)
+	code := 0
+	if err == nil {
+		code = resp.StatusCode
+	}
 	operation := ""
 	if t.instrumentation.Operation != nil {
 		// 非法 UTF-8 的标签值会让整个注册表采集失败（整个 /metrics 不可用），这里先替换掉
@@ -121,9 +112,7 @@ func (t *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	if operation == "" {
 		operation = req.Method
 	}
-	_, _ = handler(transport.NewClientContext(req.Context(), &instrumentTransporter{
-		kind: transport.KindHTTP, operation: "/" + t.instrumentation.Name + "/" + operation,
-	}), req)
+	t.recorder.Record(req.Context(), string(transport.KindHTTP), "/"+t.instrumentation.Name+"/"+operation, code, err, duration)
 	return resp, err
 }
 
@@ -164,7 +153,7 @@ func sanitizePath(path string) string {
 	return strings.Join(segments, "/")
 }
 
-// instrumentTransporter 只给指标中间件提供 kind 与 operation（Kratos 指标中间件只读这两个方法）。
+// instrumentTransporter 只给 gRPC 拦截器里的指标中间件提供 kind 与 operation（Kratos 指标中间件只读这两个方法）。
 // 嵌入的 Transporter 为 nil，其余方法不会被调用：带它的 Context 只交给指标中间件，不传给实际请求。
 type instrumentTransporter struct {
 	transport.Transporter
