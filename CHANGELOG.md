@@ -4,6 +4,10 @@
 
 ## 计划中
 
+### 修复
+
+- **业务通过 `http.Filter` 注册 filter 时不再覆盖框架 filter**：Kratos 的 `http.Filter` 是覆盖式选项，此前业务在 `spec.HTTP().Option(http.Filter(...))` 注册 CORS 等 filter 会顶掉框架的请求体上限 filter（自 v2.15.0 起还包括状态码记录 filter），请求体上限失效、HTTP 请求指标退回按错误推导。现在框架 filter 包在 Server Handler 的最外层（状态码记录 → 请求体上限 → 业务 filter → 路由），与业务 filter 互不影响。业务 filter 因此改为在请求体上限之内执行。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

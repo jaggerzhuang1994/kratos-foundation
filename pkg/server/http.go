@@ -12,6 +12,7 @@ import (
 	"github.com/go-kratos/kratos/v2/transport/http"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
 
 // HTTPServer 是 Foundation endpoint 使用的 Kratos HTTP Server。
@@ -93,6 +94,7 @@ func newHTTPServer(
 	opts = append(httpServerOptions{http.NotFoundHandler(withoutPprof(nethttp.DefaultServeMux)), http.MethodNotAllowedHandler(withoutPprof(nethttp.DefaultServeMux))}, opts...)
 	runtime := newManagedHTTPServer(conf.GetNetwork(), conf.GetAddr(), spec.http.listener, opts...)
 	srv := runtime.HTTPServer
+	srv.Handler = withFrameworkFilters(conf, srv.Handler)
 	// Kratos 构造的 http.Server 不设连接级超时；业务端口面向调用方，默认限制读取请求头与空闲连接时长。
 	srv.ReadHeaderTimeout, srv.IdleTimeout = 10*time.Second, 120*time.Second
 	if timeout := conf.GetReadHeaderTimeout(); timeout != nil {
@@ -134,6 +136,13 @@ func newHTTPServer(
 	return runtime, nil
 }
 
+// withFrameworkFilters 把框架 filter 包在 Kratos 组装好的 Handler（业务 filter 链 + 路由）之外：
+// 最外层记录实际写出的状态码供请求指标使用，其次是请求体上限。业务通过 http.Filter 注册的 filter 在其内层执行，
+// 不会覆盖框架 filter。Kratos Server 的 ServeHTTP 与监听启动都经由这个 Handler。
+func withFrameworkFilters(conf *config_pb.HttpServerOption, next nethttp.Handler) nethttp.Handler {
+	return recordResponseStatus(newRequestBodyLimits(conf.GetRequestBody()).filter(next))
+}
+
 // HTTPServerOptions 聚合构造 HTTPServer 所需的 Kratos option。
 type httpServerOptions []http.ServerOption
 
@@ -159,10 +168,10 @@ func newHTTPServerOptions(
 		opts = append(opts, http.PathPrefix(conf.GetPathPrefix()))
 	}
 	opts = append(opts, http.ErrorEncoder(foundationhttp.Encoder()))
-	// 请求体上限在路由前生效，解码器把读取超限识别为 413；业务 option 在后仍可覆盖解码器。
-	// http.Filter 是覆盖式选项，框架的 filter 必须放在同一次调用里：最外层记录实际写出的状态码供请求指标使用。
-	// 业务 option 再传 http.Filter 会覆盖这两个 filter，此时请求指标的 HTTP 状态码退回按错误推导。
-	opts = append(opts, http.Filter(recordResponseStatus, newRequestBodyLimits(conf.GetRequestBody()).filter), http.RequestDecoder(decodeRequest))
+	// 解码器把请求体读取超限识别为 413；业务 option 在后仍可覆盖解码器。
+	// 框架 filter（状态码记录、请求体上限）不经由 http.Filter 注册：它是覆盖式选项，业务再传会把框架 filter 顶掉，
+	// 改由 newHTTPServer 包在 Server Handler 的最外层（见 withFrameworkFilters）。
+	opts = append(opts, http.RequestDecoder(decodeRequest))
 	opts = append(opts, spec.http.options...)
 	opts = append(opts, http.Middleware(middlewares.build(spec.http.middlewares)...))
 	return opts

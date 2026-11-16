@@ -553,7 +553,7 @@ IP 表示及 `0.0.0.0`/空 host；不通过 DNS 推断 localhost 与 IP 等价�
 
 ### 请求体上限
 
-业务 HTTP 默认限制单个请求体 32 MiB（`server.http.request_body.max_bytes`，0 表示不限制），防止超大请求体耗尽内存。声明的 `Content-Length` 超限时在路由前直接返回 413 `REQUEST_BODY_TOO_LARGE`；分块传输的请求在读取时截断，`ctx.Bind` 解码与业务自行读取 `r.Body`（如 `ParseMultipartForm`）超限同样返回 413。文件上传等大请求按路径放大：
+业务 HTTP 默认限制单个请求体 32 MiB（`server.http.request_body.max_bytes`，0 表示不限制），防止超大请求体耗尽内存。上限由框架包在 Server Handler 外层，业务通过 `http.Filter` 注册的 filter（如 CORS）在其内层执行，不会覆盖它。声明的 `Content-Length` 超限时在路由前直接返回 413 `REQUEST_BODY_TOO_LARGE`；分块传输的请求在读取时截断，`ctx.Bind` 解码与业务自行读取 `r.Body`（如 `ParseMultipartForm`）超限同样返回 413。文件上传等大请求按路径放大：
 
 ```yaml
 server:
