@@ -98,7 +98,7 @@ test/                              可在本地运行的测试环境与脚本
 | 改动类型 | 至少运行 |
 | --- | --- |
 | Go 逻辑 | `make lint`，相关包测试；并发代码加 `-race` |
-| 公共行为 / 多个包 | `make verify`（test + vet + race）与 `make lint` |
+| 公共行为 / 多个包 | `make verify`（test 含竞态检测 + vet）与 `make lint` |
 | Wire 组装、Bootstrap | `make generate`、`make test-business` |
 | 依赖 | `go mod tidy`、`make vulncheck`、`make verify` |
 | proto / 配置协议 | `make proto` 并检查 `config.schema.json` 差异 |

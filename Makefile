@@ -135,29 +135,28 @@ vulncheck: $(GOVULNCHECK) ## 用根 go.mod 的工具链逐模块扫描可达的�
 # ==================== 测试 ====================
 .PHONY: test race verify test-components test-business test-external test-components-external
 # 要求每个含 Go 源文件的包都有可运行的 TestXxx，且手写函数不存在 0% 覆盖。
-test: ## 运行全部单元测试并执行包级测试与覆盖门禁
+# 测试只完整执行一次：竞态检测与覆盖率合在同一轮（-race 时覆盖率模式自动为 atomic），不再单独跑 race。
+# TestXxx 检查每个模块只调用一次 go test -list，由 go 并行编译，不再逐个包串行链接。
+test: ## 运行全部单元测试（含竞态检测）并执行包级测试与覆盖门禁
 	@set -eu; \
 	coverage_dir=$$(mktemp -d); trap 'rm -rf "$$coverage_dir"' EXIT; index=0; \
 	for module in $(GO_MODULE_DIRS); do \
 		index=$$((index + 1)); \
 		missing=$$(cd "$$module" && go list -f '{{if or (gt (len .GoFiles) 0) (gt (len .CgoFiles) 0)}}{{if eq (len .TestGoFiles) 0}}{{if eq (len .XTestGoFiles) 0}}{{.ImportPath}}{{end}}{{end}}{{end}}' ./...); \
 		[ -z "$$missing" ] || { echo "packages without unit tests in $$module:"; echo "$$missing"; exit 1; }; \
-		packages=$$(cd "$$module" && go list -f '{{if or (gt (len .GoFiles) 0) (gt (len .CgoFiles) 0)}}{{.ImportPath}}{{end}}' ./...); \
-		missing=$$(for package in $$packages; do \
-			listed=$$(cd "$$module" && go test -run '^$$' -list '^Test' "$$package") || { echo "$$listed" >&2; exit 1; }; \
-			echo "$$listed" | grep -Eq '^Test' || echo "$$package"; \
-		done); \
+		listed=$$(cd "$$module" && go test -run '^$$' -list '^Test' ./...) || { echo "$$listed" >&2; exit 1; }; \
+		missing=$$(echo "$$listed" | awk '/^Test/ {seen = 1; next} /^(ok|FAIL)[ \t]/ {if (!seen) print $$2; seen = 0}'); \
 		[ -z "$$missing" ] || { echo "packages without runnable TestXxx in $$module:"; echo "$$missing"; exit 1; }; \
 		profile="$$coverage_dir/$$index.out"; \
-		(cd "$$module" && go test -count=1 -coverprofile="$$profile" ./...); \
+		(cd "$$module" && go test -race -count=1 -coverprofile="$$profile" ./...); \
 		uncovered=$$(cd "$$module" && go tool cover -func="$$profile" | awk '$$NF == "0.0%" && $$1 !~ /\.pb\.go:|\.pb\.validate\.go:|wire_gen\.go:/ {print}'); \
 		[ -z "$$uncovered" ] || { echo "handwritten functions without coverage in $$module:"; echo "$$uncovered"; exit 1; }; \
 	done
 
-race: ## 逐模块运行竞态检测
+race: ## 逐模块单独运行竞态检测（make test 已包含，供只想跑竞态时使用）
 	@set -eu; for module in $(GO_MODULE_DIRS); do (cd "$$module" && go test -race ./...); done
 
-verify: test vet race ## 无需外部服务的完整校验（test + vet + race）
+verify: test vet ## 无需外部服务的完整校验（test 含竞态检测与覆盖门禁 + vet）
 
 test-components: ## 自包含的组件集成用例（配置、事务、客户端、Job、Log、Server、GORM 队列）
 	go test -race -count=1 -timeout=2m ./pkg/config ./pkg/database ./pkg/client ./pkg/job ./pkg/log ./pkg/server ./contrib/queue/database/gorm -run '^TestIntegration' -v
