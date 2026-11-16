@@ -4,6 +4,16 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.16.0（2026-11-16）
+
 ### 升级风险
 
 - **Worker 默认自动注册队列积压统计**：`queue.Worker` 在 `Start` 时为 `Definition.Queue` 注册 `RegisterStats`（Store 支持统计时），`Start` 返回时注销。升级后每个消费进程在每次指标采集时多一次只读统计查询（数据库聚合或 Redis 只读 Lua，单次上限 `WorkerConfig.StatsTimeout`，默认 2s）；队列表很大、采集频率很高或不希望消费进程读统计时，设置 `WorkerConfig.DisableStats=true`。已经显式调用 `RegisterStats` 的业务无需修改，同一 Provider/队列名共享一个回调，不会重复查询或重复输出。
@@ -23,7 +33,18 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**新增**
+
+- **server**：服务端 WebSocket 连接与消息指标（`c6ca93b`）
+- **queue**：Worker 启动时自动注册积压统计（`8164646`）
+
+**修复**
+
+- **server**：停机开始即登记 WebSocket 关闭原因（`a50f3b0`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.15.1（`687e0fb`）
 <!-- changelog:auto:end -->
 
 ## v2.15.1（2026-11-15）
