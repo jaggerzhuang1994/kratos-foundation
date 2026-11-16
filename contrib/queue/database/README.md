@@ -174,6 +174,6 @@ flowchart TD
 
 ## 可选统计
 
-`Store.Stats(ctx, now)` 仅在 Repo 实现 `queue.StatsProvider` 时转发，未实现返回错误。
+`Store.Stats(ctx, now)` 仅在 Repo 实现 `queue.StatsProvider` 时转发，未实现返回错误；`CanReportStats()` 同样按 Repo 判断，Worker 据此决定是否自动注册积压统计。
 普通 Repo 的必需方法保持不变；不得以进程内发送/完成计数替代持久化积压。
 状态、最老 ready 排期等待年龄、采集 timeout 和 cleanup 见 [Queue 统计文档](../../../pkg/queue/README.md#持久化积压统计)。

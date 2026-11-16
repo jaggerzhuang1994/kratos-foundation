@@ -116,3 +116,92 @@ func TestRegisterStats(t *testing.T) {
 		t.Fatal("zero timeout")
 	}
 }
+
+// 同一 Provider/队列名重复注册共享一个回调：每次采集只查询一次，最后一个 cleanup 才注销；cleanup 可重复调用。
+func TestRegisterStatsSharesCallback(t *testing.T) {
+	provider, closeProvider, err := metrics.NewProvider(appinfo.New("queue-stats-shared"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeProvider()
+	calls := 0
+	source := statsSource(func(context.Context, time.Time) (Stats, error) {
+		calls++
+		return Stats{Ready: 1, OldestReadyKnown: true}, nil
+	})
+	collect := func(p metrics.Provider) bool {
+		t.Helper()
+		families, err := p.PrometheusGatherer().Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() == "queue_tasks" {
+				return true
+			}
+		}
+		return false
+	}
+	first, err := RegisterStats("shared", source, provider, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := RegisterStats("shared", source, provider, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !collect(provider) || calls != 1 {
+		t.Fatalf("shared registration queried %d times, want 1", calls)
+	}
+	for range 2 {
+		if err := first(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !collect(provider) {
+		t.Fatal("released while another registration still holds it")
+	}
+	if err := second(); err != nil {
+		t.Fatal(err)
+	}
+	if collect(provider) {
+		t.Fatal("last cleanup retained callback")
+	}
+
+	// Provider 不可比较时无法识别重复：各自注册独立回调。
+	calls = 0
+	unhashable := uncomparableProvider{Provider: provider, tags: []string{"test"}}
+	a, err := RegisterStats("unhashable", source, unhashable, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := RegisterStats("unhashable", source, unhashable, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !collect(provider) || calls != 2 {
+		t.Fatalf("uncomparable provider queried %d times, want 2", calls)
+	}
+	for _, cleanup := range []func() error{a, b, a} {
+		if err := cleanup(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if collect(provider) {
+		t.Fatal("uncomparable cleanup retained callback")
+	}
+
+	if _, err := RegisterStats("email", nil, provider, time.Second); err == nil {
+		t.Fatal("nil source")
+	}
+	if _, err := RegisterStats("email", source, nil, time.Second); err == nil {
+		t.Fatal("nil provider")
+	}
+}
+
+// uncomparableProvider 的动态类型不可比较，不能作为去重的键。
+type uncomparableProvider struct {
+	metrics.Provider
+	// tags 让结构体不可比较。
+	tags []string
+}

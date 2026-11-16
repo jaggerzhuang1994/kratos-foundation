@@ -248,7 +248,7 @@ flowchart TD
 排期截止与 Claim 使用相同的数据库时间精度边界：过期租约计入 ready，有效租约计入 running，失败任务独立计数，completed 行不计入任何积压或最老等待年龄。
 最老 ready 取当前 `available_at`，不是创建时间；空集合精确返回零数量。统计拒绝外层事务，避免读取业务未提交状态。
 统计覆盖索引 `(status, failed, available_at, reserved_until)` 避免为聚合读取任务正文所在的数据行，但仍扫描非 completed 记录，不是常数时间。应结合活跃/失败任务量控制采集频率和 timeout；本实现不在采集时自动新增索引或缓存结果。
-接入 `queue.RegisterStats` 并在释放借用连接前注销，具体指标与流程见 [Queue 统计文档](../../../../pkg/queue/README.md#持久化积压统计)。
+消费该队列的 Worker 在 Start 时自动注册 `queue.RegisterStats`、Start 返回时注销（只投递的进程需显式注册并在释放借用连接前注销），具体指标与流程见 [Queue 统计文档](../../../../pkg/queue/README.md#持久化积压统计)。
 
 ## 运维查询与批量操作
 

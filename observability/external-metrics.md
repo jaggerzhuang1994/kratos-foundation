@@ -4,13 +4,13 @@
 
 ## Queue 库存
 
-队列与 Kafka 详情使用 `queue_tasks` 展示各状态任务数、`queue_oldest_ready_age_seconds` 展示最老 ready 任务年龄，同时显示统计成功/年龄已知时间线及统计采集者清单。各队列与状态独立画线，不跨队列或环境堆叠。需要业务显式调用 `queue.RegisterStats`，并为采集目标附加 env/cluster；接入方式与限流要求见 [Queue 文档](../pkg/queue/README.md)。这些是共享 Store 的库存，不能把多个 Worker 的统计结果相加。面板按 env/cluster/queue_destination 取 max 去重，统计状态取最差值；同一范围内不同 Store 必须使用不同逻辑目的地名称，现有指标没有独立 Store 身份，无法辨别同名但不同的 Store。
+队列与 Kafka 详情使用 `queue_tasks` 展示各状态任务数、`queue_oldest_ready_age_seconds` 展示最老 ready 任务年龄，同时显示统计成功/年龄已知时间线及统计采集者清单。各队列与状态独立画线，不跨队列或环境堆叠。消费该队列的 Worker 在 Start 时自动注册（Store 支持统计时；只投递的进程需显式调用 `queue.RegisterStats`），采集目标需附加 env/cluster；接入方式与限流要求见 [Queue 文档](../pkg/queue/README.md)。这些是共享 Store 的库存，不能把多个 Worker 的统计结果相加。面板按 env/cluster/queue_destination 取 max 去重，统计状态取最差值；同一范围内不同 Store 必须使用不同逻辑目的地名称，现有指标没有独立 Store 身份，无法辨别同名但不同的 Store。
 
 年龄图只使用同一 observer 中统计成功且 `queue_stats_oldest_ready_known=1` 的样本，未知与失败不会画成零，也不会使用旧年龄。统计状态仍须同时检查：部分 observer 成功只证明存在可用快照，不能证明所有采集者健康。未接入或目标消失显示缺失，不等于没有积压。
 
 ```mermaid
 flowchart TD
-    A([各采集者显式 RegisterStats 后开始指标采集]) --> B[有界查询共享 Queue Store]
+    A([Worker 启动时自动注册或显式 RegisterStats 后开始指标采集]) --> B[有界查询共享 Queue Store]
     B --> C{统计成功?}
     C -- 否 --> D[success及known 为0 错误返回OTel 省略库存和年龄]
     C -- 是 --> E[输出 tasks 和年龄已知状态]

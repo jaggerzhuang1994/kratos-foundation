@@ -16,7 +16,7 @@
 | Redis | db_client_connections_*；redis_connection/pool_name/state/type/status | Redis Manager 创建 client 且 redis.metrics.disable 未开启；redisotel v9.17.2 观察应用客户端，不是 Redis server；建连与命令/pipeline 分开 |
 | Cache | business_cache_lookups_total、business_cache_loads_total、business_cache_load_duration_seconds；cache_name | 业务调用 metrics.NewCacheMetrics 的 Hit/Miss/Error/Load；不能从 Redis 连接池复用推导缓存命中率 |
 | Kafka | kafka_producer_*、kafka_consumer_*；kafka_destination/kafka_consumer/kafka_result | 使用包提供的 Producer/Runtime 并注入 Observability 的 Metrics/Tracing；原生 SDK 调用不在封装业务计数内，提交和自动恢复结果尚无独立指标 |
-| Queue | queue_producer_*、queue_consumer_*；queue_destination/queue_consumer/queue_result | 使用 Queue/Worker 并注入 Observability；派发、领取执行、处理尝试、重试、失败归档、运行时故障分别观察；库存另需显式 RegisterStats |
+| Queue | queue_producer_*、queue_consumer_*；queue_destination/queue_consumer/queue_result | 使用 Queue/Worker 并注入 Observability；派发、领取执行、处理尝试、重试、失败归档、运行时故障分别观察；库存由 Worker 自动注册 RegisterStats（WorkerConfig.DisableStats 关闭） |
 | Job | job_runs_total、job_duration_seconds、job_running、job_triggers_skipped_total、job_pending、job_wait_duration_seconds；job_name/status/reason/result | Manager 注入 Provider；默认启用，可由 job.WithMetrics(false) 关闭。执行结果与准入跳过、等待分开解释 |
 | Lock | lock_operations_total、lock_operation_duration_seconds、lock_released_hold_duration_seconds；lock_name/operation/result | 构造时显式 lock.WithMetrics 包装原 Locker 后注入业务，见 [Lock 文档](../pkg/lock/README.md) |
 | OSS | oss_requests_total、oss_request_duration_seconds、oss_transferred_bytes_total、oss_streams_total、oss_stream_duration_seconds；bucket/operation/result | 显式 oss.WithMetrics 包装 Manager；请求与完整流分开，下载流 Close 后才统计完成结果 |
@@ -77,7 +77,7 @@ flowchart TD
 | --- | --- | --- |
 | SQL 慢操作 | database_sql_slow_operations_total、database_sql_slow_threshold_seconds | 有效 GORM slow_threshold，默认 200ms；0s 禁用。按连接/操作统计，无 SQL 文本标签，计数不等于日志行数，见 [Database 文档](../pkg/database/README.md) |
 | Kafka Lag | kafka_consumergroup_lag | 可选 Kafka exporter 与抓取配置；队列与 Kafka 详情按 Kafka 集群、消费组、Broker Topic/分区展示。应用处理区的 kafka_topic 变量筛选应用逻辑目的地，Lag 区的 broker_topic 筛选物理 Topic，不能直接互换；Broker 磁盘/ISR 仍需独立采集 |
-| Queue 库存 | queue_tasks、queue_oldest_ready_age_seconds、queue_stats_collection_success、queue_stats_oldest_ready_known | 显式 queue.RegisterStats；数据库聚合可能扫描队列表，按规模设置超时与采集频率；Redis 只读 Lua 要求 context_timeout_enabled:true。共享快照以 max 去重，不累加，采集失败与年龄未知分别观察 |
+| Queue 库存 | queue_tasks、queue_oldest_ready_age_seconds、queue_stats_collection_success、queue_stats_oldest_ready_known | Worker 在 Start 时自动注册（Store 支持统计时），只投递的进程显式 queue.RegisterStats；同一 Provider/队列名共享回调；数据库聚合可能扫描队列表，按规模设置超时与采集频率；Redis 只读 Lua 要求 context_timeout_enabled:true。共享快照以 max 去重，不累加，采集失败与年龄未知分别观察 |
 | Job 调度 | job_triggers_skipped_total、job_pending、job_wait_duration_seconds | 本进程 gate 的 disabled、already_running、pending_full、stopping 与 admitted/canceled 等待结果；不提供跨进程启用状态、协调器或续租语义 |
 | 健康探测 | probe_success 等 | 外部 blackbox 目标需配置实际服务端点；无探测数据保持未接入，不由应用 up 推断业务健康 |
 | Kubernetes | Pod working set、CPU throttling、重启、OOM、期望/就绪副本 | kubelet/cAdvisor 与 kube-state-metrics；普通服务没有这些概念 |

@@ -94,7 +94,7 @@ flowchart TD
 | node-exporter | CPU、内存、文件系统、网络、磁盘；instance | 节点整机资源 |
 | node-exporter | `node_uname_info`：instance + node 或 nodename | 优先 node，其次 nodename；须真实匹配 Kubernetes 节点名 |
 | Foundation 应用 | 业务指标及 `up`：namespace/app/container、pod_name 或 pod | 应用与 Kubernetes 关联；Pod 标签须与可见变量一致 |
-| Queue 观察器 | 显式 `RegisterStats`，逻辑目的地 `queue_destination` | 库存、统计成功与年龄可用性 |
+| Queue 观察器 | Worker 自动注册或显式 `RegisterStats`，逻辑目的地 `queue_destination` | 库存、统计成功与年龄可用性 |
 | Kafka exporter | Lag：kafka_cluster/consumergroup/topic/partition；目标带 `foundation_kafka=true` | 已提交位点 Lag 与 exporter 抓取状态 |
 | blackbox exporter | 目标带 `foundation_probe=true`、app、probe；请求 readyz/healthz | `probe_success`、HTTP 状态码、耗时与抓取状态 |
 | mysqld_exporter，可选 | `mysql_up`、`mysql_global_status_*`、`mysql_global_variables_max_connections`、`mysql_slave_status_seconds_behind_*`；instance | 数据库详情服务端区、平台总览数据库行 |

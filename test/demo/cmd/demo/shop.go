@@ -202,8 +202,9 @@ func newShop(db database.Manager, redisManager foundationredis.Manager, kafkaFac
 			if createErr != nil {
 				return nil, cleanup, createErr
 			}
-			if role == roleWorker {
-				// 库存统计只由一个角色采集，避免多个应用重复上报同一逻辑队列。
+			if role == roleWorker && name == delayedQueue {
+				// 有 Worker 的队列由 Worker 启动时自动注册积压统计；延迟队列在本进程没有 Worker，显式注册。
+				// 只由 worker 角色采集，避免多个应用重复上报同一逻辑队列。
 				unregister, statErr := queue.RegisterStats(name, store, provider, 5*time.Second)
 				if statErr != nil {
 					return nil, cleanup, statErr
