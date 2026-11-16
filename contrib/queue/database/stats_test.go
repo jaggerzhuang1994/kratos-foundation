@@ -32,4 +32,7 @@ func TestStats(t *testing.T) {
 	if _, err := NewStore(repoStub{}).Stats(ctx, now); err == nil {
 		t.Fatal("unsupported repo accepted")
 	}
+	if !NewStore(statsRepo{}).CanReportStats() || NewStore(repoStub{}).CanReportStats() {
+		t.Fatal("stats capability does not follow the repo")
+	}
 }

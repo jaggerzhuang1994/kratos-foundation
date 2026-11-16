@@ -87,8 +87,12 @@ func NewRuntime(
 	middlewares := newMiddlewares(policies)
 	httpOptions := newHTTPServerOptions(config, middlewares, spec)
 	websockets := newWebSocketHub()
+	serverMeter := metricsProvider.Meter("github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server")
+	if websockets.metrics, err = newWebsocketMetrics(serverMeter); err != nil {
+		return fail(err)
+	}
 	health := configuredHealth(config, spec)
-	if err := health.registerReadinessMetric(metricsProvider.Meter("github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server")); err != nil {
+	if err := health.registerReadinessMetric(serverMeter); err != nil {
 		return fail(err)
 	}
 	httpServer, err = newHTTPServer(

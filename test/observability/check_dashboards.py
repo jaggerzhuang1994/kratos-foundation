@@ -252,6 +252,12 @@ def component_fixture_tests(components):
         add('lock_operation_duration_seconds_bucket', dict(main, lock_name='leader', operation='lock', le=le), '0+60x10')
         add('queue_consumer_attempt_duration_seconds_bucket', dict(main, queue_destination='emails', queue_consumer='mailer', le=le), '0+60x10')
         add('kafka_consumer_attempt_duration_seconds_bucket', dict(main, kafka_destination='events', kafka_consumer='worker', le=le), '0+60x10')
+    # WebSocket 分区：在线连接为仪表，关闭速率取存活时长直方图的 _count，处理耗时按 le 汇总。
+    ws = dict(main, operation='/ws')
+    add('server_websocket_connections', ws, '3+0x10')
+    add('server_websocket_connection_duration_seconds_count', dict(ws, close_reason='client_closed'), '0+60x10')
+    for le in ['1', '+Inf']:
+        add('server_websocket_message_handle_duration_seconds_bucket', dict(ws, result='ok', le=le), '0+60x10')
     add('go_gc_duration_seconds_sum', main, '0+3x10')
     add('go_gc_duration_seconds_count', main, '0+60x10')
     for observer, age, known, success in [('a', 50, 1, 1), ('b', 999, 0, 1), ('c', 2000, 1, 0)]:
@@ -284,7 +290,10 @@ def component_fixture_tests(components):
                  (101, {}, .05),
                  (103, {'redis_connection': 'primary', 'pool_name': 'default', 'status': 'success'}, 95),
                  (105, {'queue_destination': 'emails', 'queue_consumer': 'mailer'}, .95),
-                 (106, {'kafka_destination': 'events', 'kafka_consumer': 'worker'}, .95)]
+                 (106, {'kafka_destination': 'events', 'kafka_consumer': 'worker'}, .95),
+                 (112, {'operation': '/ws'}, 3),
+                 (113, {'operation': '/ws', 'close_reason': 'client_closed'}, 1),
+                 (116, {'operation': '/ws', 'result': 'ok'}, .95)]
         for panel, labels, value in cases:
             checks.append(fixture_check(components, panel, [(dict(identity, **labels), value)], view, namespace='one', app='api'))
     redis_panel = next(p for p in panels(components) if p['id'] == 39)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -79,6 +80,37 @@ type websocketClient struct {
 	closingOnce sync.Once
 	// messageHandlers 归属当前连接的在途消息处理任务，确保 OnClose 不与其并发。
 	messageHandlers sync.WaitGroup
+
+	// metrics 记录连接与消息指标，nil 时不记录。
+	metrics *websocketMetrics
+	// operation 为端点的操作名，作为指标标签。
+	operation string
+	// connectedAt 为 hub 接受连接的时间，用于连接存活时长。
+	connectedAt time.Time
+	// closeReason 为首个确定的关闭原因；读循环结束时未设置则按读取错误归类。
+	closeReason atomic.Pointer[string]
+}
+
+// setCloseReason 记录关闭原因，只有第一次生效：主动关闭后读循环的读取错误不覆盖它。
+func (c *websocketClient) setCloseReason(reason string) {
+	c.closeReason.CompareAndSwap(nil, &reason)
+}
+
+// metricsContext 返回记录指标使用的 Context（携带链路信息供 exemplar）；没有握手请求时用 Background。
+func (c *websocketClient) metricsContext() context.Context {
+	if c.request == nil {
+		return context.Background()
+	}
+	return c.request.Context()
+}
+
+// recordClosed 在读循环与 OnClose 全部退出后登记连接结束。
+func (c *websocketClient) recordClosed() {
+	reason := websocketClosePanic
+	if p := c.closeReason.Load(); p != nil {
+		reason = *p
+	}
+	c.metrics.connectionClosed(c.metricsContext(), c.operation, reason, time.Since(c.connectedAt))
 }
 
 // upgrade 依次执行应用握手校验和协议升级，再解析处理器支持的事件接口。
@@ -199,14 +231,14 @@ func (c *websocketClient) resolve() {
 	}
 	for {
 		if c.onMessageHandler != nil {
-			select {
-			case c.messageSlots <- struct{}{}:
-			case <-c.closing:
+			if !c.acquireMessageSlot() {
 				return
 			}
 		}
 		mt, m, err := c.readMessage()
 		if err != nil {
+			// 主动关闭（Close、写失败、停机）已先记录原因，这里只归类对端引起的结束。
+			c.setCloseReason(readCloseReason(err))
 			if c.onMessageHandler != nil {
 				<-c.messageSlots
 			}
@@ -218,11 +250,14 @@ func (c *websocketClient) resolve() {
 			}
 			break
 		}
+		c.metrics.messageReceived(c.metricsContext(), c.operation, MessageType(mt), len(m))
 		if c.onMessageHandler != nil {
 			c.messageHandlers.Add(1)
 			go func() {
 				defer c.messageHandlers.Done()
 				defer func() { <-c.messageSlots }()
+				start, result := time.Now(), websocketClosePanic
+				defer func() { c.metrics.messageHandled(c.metricsContext(), c.operation, result, time.Since(start)) }()
 				defer func() {
 					if r := recover(); r != nil {
 						if c.Logger != nil {
@@ -231,8 +266,25 @@ func (c *websocketClient) resolve() {
 					}
 				}()
 				c.onMessageHandler.OnMessage(c, m, MessageType(mt))
+				result = "ok"
 			}()
 		}
+	}
+}
+
+// acquireMessageSlot 取得一个在途消息槽位；槽位已满时登记一次背压并等待，连接开始关闭时返回 false。
+func (c *websocketClient) acquireMessageSlot() bool {
+	select {
+	case c.messageSlots <- struct{}{}:
+		return true
+	default:
+	}
+	c.metrics.backpressureWaited(c.metricsContext(), c.operation)
+	select {
+	case c.messageSlots <- struct{}{}:
+		return true
+	case <-c.closing:
+		return false
 	}
 }
 
@@ -243,12 +295,15 @@ func (c *websocketClient) Request() *http.Request {
 
 // Close 幂等发送正常关闭帧并释放底层连接。
 func (c *websocketClient) Close() error {
+	c.setCloseReason(websocketCloseServer)
 	return c.close(websocket.CloseNormalClosure)
 }
 
 // shutdown 在服务停机时先取消连接 Context 通知业务停止，再调用 OnShutdown（此时仍可发送消息），
 // 最后发送 1001 关闭帧并关闭连接；OnShutdown 收到的 ctx 为停机预算。
 func (c *websocketClient) shutdown(ctx context.Context) error {
+	// 先登记原因：OnShutdown 期间客户端收到通知后主动断开，也应归为停机而不是客户端关闭。
+	c.setCloseReason(websocketCloseShutdown)
 	// 无效连接没有可取消的上下文，直接交给 close 报告错误。
 	if c.conn != nil {
 		closing := c.isClosing()
@@ -292,6 +347,7 @@ func (c *websocketClient) markClosing() {
 
 // closeGoingAway 在服务停机时发送 1001 关闭帧，提示客户端重连到其他实例。
 func (c *websocketClient) closeGoingAway() error {
+	c.setCloseReason(websocketCloseShutdown)
 	return c.close(websocket.CloseGoingAway)
 }
 
@@ -324,6 +380,7 @@ func (c *websocketClient) close(code int) error {
 // abort 直接关闭底层连接，用于停机预算耗尽时打断正在进行的读写。读循环仍负责
 // 执行统一的 closeOnce 和 OnClose；net.Conn.Close 可与 Gorilla 的读写并发调用。
 func (c *websocketClient) abort() error {
+	c.setCloseReason(websocketCloseShutdown)
 	c.markClosing()
 	c.cancel()
 	return c.conn.Close()
@@ -345,7 +402,9 @@ func (c *websocketClient) Send(messageType MessageType, data []byte) error {
 		}
 		return c.conn.WriteMessage(int(messageType), data)
 	}()
+	c.metrics.messageSent(c.metricsContext(), c.operation, messageType, len(data), err)
 	if err != nil {
+		c.setCloseReason(websocketCloseWriteFailed)
 		// Gorilla 写失败后的连接不可复用。先释放写锁再关底层连接，使阻塞的读
 		// 循环退出并执行既有 OnClose/hub 清理；不向已损坏的流追加关闭帧。
 		return errors.Join(err, c.close(0))

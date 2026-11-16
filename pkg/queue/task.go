@@ -149,3 +149,10 @@ type Stats struct {
 type StatsProvider interface {
 	Stats(ctx context.Context, now time.Time) (Stats, error)
 }
+
+// StatsCapability 是 StatsProvider 的可选补充：Store 只转发统计（如数据库 Store 转发给 Repo）时，
+// 用它说明当前实例能否真正提供统计。Worker 自动注册积压统计前检查它，返回 false 时不注册，
+// 避免把「不支持」持续报成采集失败。
+type StatsCapability interface {
+	CanReportStats() bool
+}

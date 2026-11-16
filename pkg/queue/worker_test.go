@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -430,4 +431,149 @@ func TestWorkerConfigErrorsNameTheConstraint(t *testing.T) {
 			t.Errorf("%+v: err = %v, want %q", config, err, want)
 		}
 	}
+}
+
+// statsStore 是支持积压统计的 Store；calls 记录被采集的次数，deadline 记录最近一次采集的截止时间余量。
+type statsStore struct {
+	*storeStub
+	// calls 为 Stats 被调用的次数。
+	calls atomic.Int64
+	// budget 为最近一次采集 Context 的剩余时间。
+	budget atomic.Int64
+}
+
+func (s *statsStore) Stats(ctx context.Context, now time.Time) (Stats, error) {
+	s.calls.Add(1)
+	if deadline, ok := ctx.Deadline(); ok {
+		s.budget.Store(int64(deadline.Sub(now)))
+	}
+	return Stats{Ready: 3, OldestReadyKnown: true, OldestReadyAt: now}, nil
+}
+
+// capableStatsStore 用 StatsCapability 声明能否真正提供统计。
+type capableStatsStore struct {
+	*statsStore
+	// can 为 CanReportStats 的返回值。
+	can bool
+}
+
+func (s capableStatsStore) CanReportStats() bool { return s.can }
+
+// Worker 在 Start 期间为 Definition.Queue 自动注册积压统计，Start 返回后注销；
+// Store 不支持统计、声明不能提供统计或配置关闭时不注册；负的采集超时在构造时拒绝。
+func TestWorkerRegistersQueueStats(t *testing.T) {
+	idle := func() *storeStub {
+		return &storeStub{reserve: func(context.Context, time.Time, time.Duration) (*Reservation, error) { return nil, nil }}
+	}
+	hasBacklog := func(t *testing.T, obs Observability) bool {
+		t.Helper()
+		families, err := obs.Metrics.PrometheusGatherer().Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() != "queue_tasks" {
+				continue
+			}
+			for _, sample := range family.Metric {
+				for _, label := range sample.Label {
+					if label.GetName() == "queue_destination" && label.GetValue() == "mail" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	run := func(t *testing.T, store Store, config WorkerConfig, check func(Observability)) {
+		t.Helper()
+		obs, _ := testObservability(t)
+		producer, err := NewQueue(Definition[string]{Queue: "mail", Version: 1}, store, obs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.PollInterval = 10 * time.Millisecond
+		w, err := producer.Worker(func(context.Context, string) error { return nil }, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- w.Start(context.Background()) }()
+		check(obs)
+		if err := w.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if hasBacklog(t, obs) {
+			t.Fatal("stats still registered after worker stopped")
+		}
+	}
+	waitRegistered := func(t *testing.T, obs Observability) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !hasBacklog(t, obs) {
+			if time.Now().After(deadline) {
+				t.Fatal("worker did not register queue stats")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
+	t.Run("registers with default timeout", func(t *testing.T) {
+		store := &statsStore{storeStub: idle()}
+		run(t, store, WorkerConfig{}, func(obs Observability) {
+			waitRegistered(t, obs)
+			if budget := time.Duration(store.budget.Load()); budget <= 0 || budget > defaultStatsTimeout {
+				t.Fatalf("stats budget %s, want within %s", budget, defaultStatsTimeout)
+			}
+		})
+	})
+	t.Run("custom timeout and processing disabled", func(t *testing.T) {
+		store := &statsStore{storeStub: idle()}
+		run(t, store, WorkerConfig{DisableProcessing: true, StatsTimeout: 300 * time.Millisecond}, func(obs Observability) {
+			waitRegistered(t, obs)
+			if budget := time.Duration(store.budget.Load()); budget <= 0 || budget > 300*time.Millisecond {
+				t.Fatalf("stats budget %s, want within 300ms", budget)
+			}
+		})
+	})
+	skipped := []struct {
+		name   string
+		store  func() (Store, *statsStore)
+		config WorkerConfig
+	}{
+		{"disabled by config", func() (Store, *statsStore) { s := &statsStore{storeStub: idle()}; return s, s }, WorkerConfig{DisableStats: true}},
+		{"store cannot report", func() (Store, *statsStore) {
+			s := &statsStore{storeStub: idle()}
+			return capableStatsStore{statsStore: s}, s
+		}, WorkerConfig{}},
+		{"store without stats", func() (Store, *statsStore) { return idle(), &statsStore{} }, WorkerConfig{}},
+	}
+	for _, tc := range skipped {
+		t.Run(tc.name, func(t *testing.T) {
+			store, counter := tc.store()
+			run(t, store, tc.config, func(obs Observability) {
+				time.Sleep(30 * time.Millisecond)
+				if hasBacklog(t, obs) || counter.calls.Load() != 0 {
+					t.Fatal("stats registered unexpectedly")
+				}
+			})
+		})
+	}
+	t.Run("capable store registers", func(t *testing.T) {
+		store := capableStatsStore{statsStore: &statsStore{storeStub: idle()}, can: true}
+		run(t, store, WorkerConfig{}, func(obs Observability) { waitRegistered(t, obs) })
+	})
+	t.Run("negative timeout rejected", func(t *testing.T) {
+		obs, _ := testObservability(t)
+		producer, err := NewQueue(Definition[string]{Queue: "mail", Version: 1}, idle(), obs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := producer.Worker(func(context.Context, string) error { return nil }, WorkerConfig{StatsTimeout: -time.Second}); err == nil {
+			t.Fatal("negative stats timeout accepted")
+		}
+	})
 }

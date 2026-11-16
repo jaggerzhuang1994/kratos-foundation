@@ -12,6 +12,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/lifecycle"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	internaltelemetry "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue/internal/telemetry"
 	"golang.org/x/sync/errgroup"
 )
@@ -49,7 +50,17 @@ type WorkerConfig struct {
 	ClassifyError func(error) error
 	// OnFailed 在归档成功后同步通知，独立使用 StorageTimeout 预算；失败不重试通知或回滚归档。
 	OnFailed func(context.Context, FailureEvent) error
+	// DisableStats 关闭积压统计的自动注册。默认在 Start 时为 Definition.Queue 注册 RegisterStats，Start 返回时注销；
+	// 只在 Store 实现 StatsProvider（且实现 StatsCapability 时 CanReportStats 为 true）时注册，否则静默跳过。
+	// DisableProcessing 时仍注册，暂停消费期间也能看到积压。
+	DisableStats bool
+	// StatsTimeout 为单次指标采集读取积压的上限，零值默认 2s，负值无效；超时只让这一次采集缺少该队列的数据。
+	StatsTimeout time.Duration
 }
+
+// defaultStatsTimeout 是自动注册积压统计时单次采集的默认上限：统计查询正常在毫秒级，
+// 多个队列串行采集时不能拖过抓取超时。
+const defaultStatsTimeout = 2 * time.Second
 
 func (c WorkerConfig) workerConfig(queue string) (workerConfig, error) {
 	if c.Name == "" {
@@ -57,6 +68,9 @@ func (c WorkerConfig) workerConfig(queue string) (workerConfig, error) {
 	}
 	if c.Retry != nil && c.MaxAttempts != 0 {
 		return workerConfig{}, errors.New("queue processing max attempts conflicts with retry policy")
+	}
+	if c.StatsTimeout < 0 {
+		return workerConfig{}, fmt.Errorf("queue worker stats timeout %s must not be negative", c.StatsTimeout)
 	}
 	if c.Retry == nil {
 		if c.MaxAttempts == 0 {
@@ -166,6 +180,12 @@ type Worker[T any] struct {
 	abort context.CancelFunc
 	// abortOnce 确保中止日志只记录一次。
 	abortOnce sync.Once
+	// metrics 为注册积压统计使用的指标 Provider。
+	metrics metrics.Provider
+	// statsDisabled 为 true 时 Start 不自动注册积压统计。
+	statsDisabled bool
+	// statsTimeout 为单次积压采集的上限。
+	statsTimeout time.Duration
 }
 
 // newWorker 复制 Handler 表并校验执行窗口，构造阶段不调用 Store。
@@ -199,7 +219,7 @@ func newWorker[T any](config workerConfig, store Store, handlers map[string]task
 	}
 	recorder, _ := store.(ErrorRecorder)
 	aborted, abort := context.WithCancel(context.Background())
-	return &Worker[T]{config: config, store: store, handlers: maps.Clone(handlers), retry: retry, log: observability.Logger.WithModule("queue"), telemetry: telemetry, runner: lifecycle.NewRunner(), renewer: renewer, recorder: recorder, aborted: aborted, abort: abort}, nil
+	return &Worker[T]{config: config, store: store, handlers: maps.Clone(handlers), retry: retry, log: observability.Logger.WithModule("queue"), telemetry: telemetry, runner: lifecycle.NewRunner(), renewer: renewer, recorder: recorder, aborted: aborted, abort: abort, metrics: observability.Metrics, statsTimeout: defaultStatsTimeout}, nil
 }
 
 // Start 阻塞运行所有领取循环；存储瞬时故障在循环内退避重试，只有 Store 违反契约时取消同实例其他循环并返回错误。
@@ -210,6 +230,13 @@ func (w *Worker[T]) Start(ctx context.Context) error {
 		w.telemetry.InitConsumer(ctx, w.config.Queue, w.config.Name)
 		w.log.WithContext(ctx).Infow("event", "queue.worker.started", "msg", "queue worker started", "queue", w.config.Queue, "worker", w.config.Name, "concurrency", w.config.Concurrency, "processing_enabled", !w.disabled)
 		defer w.log.WithContext(ctx).Infow("event", "queue.worker.stopped", "msg", "queue worker stopped", "queue", w.config.Queue, "worker", w.config.Name)
+		if unregister := w.registerStats(ctx); unregister != nil {
+			defer func() {
+				if err := unregister(); err != nil {
+					w.log.WithContext(ctx).Warnw("event", "queue.stats.unregister_failed", "msg", "queue stats unregister failed", "queue", w.config.Queue, "worker", w.config.Name, "error", err)
+				}
+			}()
+		}
 		if w.disabled {
 			// 复用 Runner 的停止信号，禁用消费不构造伪 Store，也不进入领取循环。
 			w.log.WithContext(ctx).Debugw("event", "queue.worker.disabled", "msg", "queue worker processing disabled", "queue", w.config.Queue, "worker", w.config.Name)
@@ -236,6 +263,27 @@ func (w *Worker[T]) Start(ctx context.Context) error {
 		return errors.New("queue worker already started")
 	}
 	return err
+}
+
+// registerStats 在 Store 支持统计时为本队列注册积压采集，返回注销函数；不支持、已关闭或注册失败时返回 nil。
+// 注册失败只影响监控，记录日志后继续消费，不让 Worker 启动失败。
+func (w *Worker[T]) registerStats(ctx context.Context) func() error {
+	if w.statsDisabled || w.metrics == nil {
+		return nil
+	}
+	source, ok := w.store.(StatsProvider)
+	if !ok {
+		return nil
+	}
+	if capability, ok := w.store.(StatsCapability); ok && !capability.CanReportStats() {
+		return nil
+	}
+	unregister, err := RegisterStats(w.config.Queue, source, w.metrics, w.statsTimeout)
+	if err != nil {
+		w.log.WithContext(ctx).Warnw("event", "queue.stats.register_failed", "msg", "queue stats register failed", "queue", w.config.Queue, "worker", w.config.Name, "error", err)
+		return nil
+	}
+	return unregister
 }
 
 // Stop 幂等停止领取新任务，并等待在途 Handler 执行完成及确认（排空）。

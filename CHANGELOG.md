@@ -4,6 +4,20 @@
 
 ## 计划中
 
+### 升级风险
+
+- **Worker 默认自动注册队列积压统计**：`queue.Worker` 在 `Start` 时为 `Definition.Queue` 注册 `RegisterStats`（Store 支持统计时），`Start` 返回时注销。升级后每个消费进程在每次指标采集时多一次只读统计查询（数据库聚合或 Redis 只读 Lua，单次上限 `WorkerConfig.StatsTimeout`，默认 2s）；队列表很大、采集频率很高或不希望消费进程读统计时，设置 `WorkerConfig.DisableStats=true`。已经显式调用 `RegisterStats` 的业务无需修改，同一 Provider/队列名共享一个回调，不会重复查询或重复输出。
+
+### 新增
+
+- **`WorkerConfig.DisableStats` / `StatsTimeout`**：控制 Worker 自动注册积压统计与单次采集上限；`DisableProcessing` 时仍注册，暂停消费期间也能看到积压。
+- **服务端 WebSocket 指标**：Foundation WebSocket 端点自动记录在线连接（`server_websocket_connections`）、连接存活时长与关闭原因（`server_websocket_connection_duration_seconds`，`close_reason`）、收发消息数与载荷字节、单条 `OnMessage` 耗时及在途消息已满时的背压等待次数，标签 `operation` 为端点操作名；握手结果仍由 HTTP 请求指标记录（成功为 101）。自带的应用组件面板新增「08 · WebSocket」分区。只新增指标，没有新增告警。
+- **`queue.StatsCapability`**：Store 只转发统计时用 `CanReportStats()` 说明能否真正提供统计；数据库 Store 按 Repo 是否实现 `StatsProvider` 判断，不支持时 Worker 不注册，避免持续报采集失败。
+
+### 变更
+
+- **`RegisterStats` 重复注册改为共享回调**：此前同一 Provider/队列名只能注册一次，重复注册会重复查询并输出重复序列；现在共享第一次注册的回调（source 与 timeout 以第一次为准），最后一个 cleanup 调用时注销，cleanup 可重复调用；nil source 或 Provider 返回错误。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

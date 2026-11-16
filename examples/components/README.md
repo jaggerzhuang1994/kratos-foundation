@@ -9,7 +9,7 @@
 | [cmd/api/bootstrap.go](cmd/api/bootstrap.go) | 登记 HTTP 路由、Redis 就绪检查 `spec.Health().Checks`、三个 Cron 任务、Kafka 消费者与队列 Worker |
 | [cmd/api/data.go](cmd/api/data.go) | `database.Manager.Transaction` 事务、缓存回源（Redis）、业务缓存指标、`lock` 租约获取/续租/释放 |
 | [cmd/api/storage.go](cmd/api/storage.go) | OSS bucket 上传、Stat、下载校验与删除，读完后关闭流 |
-| [cmd/api/messaging.go](cmd/api/messaging.go) | Kafka Producer（含 ManagedProducer）、ConsumerRuntime 重试与死信；`queue.Queue[T]` 投递与 `queue.Worker[T]` 消费；队列统计指标 `queue.RegisterStats` |
+| [cmd/api/messaging.go](cmd/api/messaging.go) | Kafka Producer（含 ManagedProducer）、ConsumerRuntime 重试与死信；`queue.Queue[T]` 投递与 `queue.Worker[T]` 消费；队列统计指标由 Worker 自动注册 |
 | [cmd/api/service.go](cmd/api/service.go) | HTTP 端点、通过 `client.Factory.AcquireClient` 调用其他服务并 `release` |
 | [cmd/api/wire.go](cmd/api/wire.go) | 组合以上 provider 及其 cleanup |
 | [configs/config.yaml](configs/config.yaml) | 各组件的配置示例（地址为本地 Docker 环境） |

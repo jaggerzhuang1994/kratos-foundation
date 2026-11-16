@@ -24,7 +24,7 @@
 | 10 服务 | [应用组件](grafana/dashboards/foundation-components.json) `ack-application-components` | 进程内哪个组件出问题：Server/Client 端点、Cache、Job、Lock、OSS、Go Runtime | Foundation 应用指标、kube-state-metrics |
 | 20 中间件 | [数据库详情](grafana/dashboards/foundation-database.json) `foundation-database` | 这个 MySQL 实例是否饱和、慢查询或复制落后；是哪个应用占满连接或拖慢查询 | mysqld_exporter（服务端，可缺）、应用 `go_sql_*` / `database_sql_*`（客户端） |
 | 20 中间件 | [Redis 详情](grafana/dashboards/foundation-redis.json) `foundation-redis` | 这个 Redis 实例内存、逐出、延迟、连接是否异常；是哪个应用的连接池在等待或超时 | redis_exporter（服务端，可缺）、应用 redisotel `db_client_connections_*`（客户端） |
-| 20 中间件 | [队列与 Kafka 详情](grafana/dashboards/foundation-messaging.json) `foundation-messaging` | 哪个队列/消费组在积压、最老任务等了多久、哪个消费者在重试或进死信 | Queue `RegisterStats` 观察器、kafka-exporter（lag，可缺）、应用 `queue_*` / `kafka_*` |
+| 20 中间件 | [队列与 Kafka 详情](grafana/dashboards/foundation-messaging.json) `foundation-messaging` | 哪个队列/消费组在积压、最老任务等了多久、哪个消费者在重试或进死信 | Queue 积压统计（Worker 自动注册 `RegisterStats`）、kafka-exporter（lag，可缺）、应用 `queue_*` / `kafka_*` |
 | 30 基础设施 | [容器与节点](grafana/dashboards/foundation.json) `ack-container-overview` | Pod、Deployment 副本或节点资源是否异常 | kube-state-metrics、kubelet/cAdvisor、node-exporter |
 | 30 基础设施 | [健康探测](grafana/dashboards/foundation-shared.json) `foundation-shared-resources` | 实际 `/readyz`、`/healthz` HTTP 探测是否成功、探测器自身是否可用 | blackbox-exporter |
 | 90 业务 | 各业务自建 | 业务自定义指标（订单量、支付成功率等） | 业务埋点；不进本模板，复制模板时更换 UID |

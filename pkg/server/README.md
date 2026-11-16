@@ -375,6 +375,8 @@ flowchart TD
 
 WebSocket 读失败会结束该连接；写失败后也会关闭已不可复用的连接，使阻塞的读循环退出并执行既有 OnClose 与 hub 清理。关闭发生在释放写锁之后，不会自锁。其他连接与服务监听继续运行，重新连接由客户端发起。
 
+WebSocket 端点自动记录连接与消息指标（使用 Runtime 注入的 Metrics Provider，标签 `operation` 为端点操作名）：`server_websocket_connections` 在线连接数，`server_websocket_connection_duration_seconds` 已关闭连接的存活时长（Foundation Provider 的秒单位分桶覆盖到 24 小时，标签 `close_reason`：`client_closed` 客户端正常关闭、`client_error` 客户端异常断开、`message_too_large` 消息超限、`server_closed` 业务 Close、`write_failed` 写失败、`shutdown` 服务停机、`panic` 连接级回调 panic），`server_websocket_messages_received_total` / `server_websocket_messages_sent_total` 收发消息数（`type`；发送另有 `result=ok|error`），`server_websocket_received_bytes_total` / `server_websocket_sent_bytes_total` 消息载荷字节，`server_websocket_message_handle_duration_seconds` 单条 `OnMessage` 耗时（`result=ok|panic`），`server_websocket_backpressure_waits_total` 在途消息达到上限后读循环等待的次数。握手结果由 HTTP 请求指标记录（升级成功为 101，`OnHandshake` 拒绝为对应错误码），握手耗时不含连接存活时间。
+
 服务停机时会并发关闭已有 WebSocket 连接：先取消该连接的 `Request().Context()` 通知业务停止长任务，再调用可选的 `OnShutdown(ctx, client)`，返回后发送 1001 Going Away 关闭帧提示客户端重连到其他实例（业务主动 `Close()` 仍为 1000），读循环退出、在途 `OnMessage` 结束后执行 `OnClose`，全部连接完成后 stop 才返回。`OnShutdown` 中连接 Context 已取消但仍可 `Send` 最后的业务消息（如“服务重启，请重连”）或回滚会话状态；`ctx` 为停机预算，预算耗尽时底层连接被强制关闭，此后的发送失败。它只在停机时调用，业务 `Close()`、读写失败等关闭不调用；所有连接并发调用，实现须并发安全并及时返回，panic 记录为 `ERROR server.websocket.panic.recovered stage=on_shutdown` 后继续发送关闭帧。WebSocket 关闭与 HTTP `Shutdown` 并行执行、共享调用方传入的同一预算：已升级连接不受 `http.Server.Shutdown` 跟踪，卡住的业务回调只拖住 WebSocket 部分，不会推迟 HTTP 停止接收新连接或挤占在途普通请求的优雅完成时间。预算耗尽后直接关闭底层 socket，以打断仍在进行的读写；读循环随后仍按原有路径执行一次 OnClose 和 hub 清理。客户端应带随机退避重连，避免全部连接同时断开后集中重连到剩余实例。
 
 ```mermaid

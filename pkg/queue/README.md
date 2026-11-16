@@ -197,10 +197,16 @@ ready 包括已到期任务和过期租约，scheduled 为尚未到期的未领�
 四种状态互斥；ready + scheduled 是待执行积压。running 表示持有有效租约，不保证 Handler 此刻仍存活。
 最老 ready 年龄按 `now - min(AvailableAt)` 计算，不是创建年龄；Release/Retry 会重置排期时间，过期租约保留原排期时间。
 
-应用完成 Store 与 Metrics Provider 构造后，显式调用
+**Worker 自动注册**：`Worker.Start` 时为 `Definition.Queue` 调用 `RegisterStats`（使用注入的 Metrics Provider，单次采集上限 `WorkerConfig.StatsTimeout`，零值 2s），`Start` 返回时注销，业务不需要再写注册代码。
+只有 Store 实现 `StatsProvider`、且实现 `StatsCapability` 时 `CanReportStats()` 为 true 才注册；数据库 Store 仅在 Repo 实现 `StatsProvider` 时为 true（框架 gorm Repo 实现了），Redis Store 总是支持。
+`DisableProcessing` 时仍注册，暂停消费期间也能看到积压；`WorkerConfig.DisableStats=true` 关闭自动注册。注册失败只记录 `WARN queue.stats.register_failed`，不让 Worker 启动失败。
+
+**显式注册**：没有 Worker 的进程（只投递）或需要独立超时时，应用完成 Store 与 Metrics Provider 构造后调用
 `queue.RegisterStats("email", statsProvider, metricsProvider, time.Second)`，处理返回错误，并由组装层在关闭借用连接和 Provider 前调用返回的 `func() error` cleanup，处理注销错误。
 自定义 Store/Repo 只有实现 `StatsProvider` 才能提供真实统计；数据库 Store 对不支持统计的 Repo 返回错误。
-同一 Provider 与业务队列名只注册一次；队列名必须固定，不能使用任务 ID。
+
+同一 Provider 与业务队列名重复注册（多个 Worker 消费同一队列、显式注册与自动注册并存）共享第一次注册的回调，每次采集只查询一次，最后一个 cleanup 调用时注销；cleanup 可重复调用。
+因此同一 Provider 下同名队列必须指向同一个 Store；队列名必须固定，不能使用任务 ID。Provider 的动态类型不可比较时无法识别重复，每次注册独立的回调。
 
 采样发生在 Metrics 采集回调中，不启动后台 goroutine；每次使用传入的正数 timeout 和采集 Context 中较早的截止时间，后端必须遵守 Context 取消。
 低层返回错误，由 OTel 错误处理边界处理；本功能不额外写日志。

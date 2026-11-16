@@ -99,6 +99,9 @@ func (q *Queue[T]) WorkerWithExecution(handler ExecutionHandler[T], config Worke
 	if err != nil {
 		return nil, err
 	}
-	worker.disabled, worker.onFailed = config.DisableProcessing, config.OnFailed
+	worker.disabled, worker.onFailed, worker.statsDisabled = config.DisableProcessing, config.OnFailed, config.DisableStats
+	if config.StatsTimeout > 0 {
+		worker.statsTimeout = config.StatsTimeout
+	}
 	return worker, nil
 }

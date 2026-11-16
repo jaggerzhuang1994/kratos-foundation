@@ -120,15 +120,7 @@ func newMessaging(manager foundationredis.Manager, factory *kafka.ClientFactory,
 		if createErr != nil {
 			return nil, cleanup, createErr
 		}
-		unregister, createErr := queue.RegisterStats(name, store, metricsProvider, time.Second)
-		if createErr != nil {
-			return nil, cleanup, createErr
-		}
-		releases = append(releases, func() {
-			if releaseErr := unregister(); releaseErr != nil {
-				logger.WithModule("messaging").With("event", "demo.queue_stats.cleanup.failed", "queue", name, "error", releaseErr).Error("failed to unregister queue statistics")
-			}
-		})
+		// 每个队列都有 Worker：积压统计（queue_tasks 等）由 Worker 启动时自动注册，不需要显式 RegisterStats。
 		workerName, handler := consumerName, m.handleTask
 		switch name {
 		case emailQueue:
