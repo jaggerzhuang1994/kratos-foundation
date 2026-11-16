@@ -44,6 +44,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.16.0 release notes（`8a4ce45`）
 - **changelog**：refresh commit records after v2.15.1（`687e0fb`）
 <!-- changelog:auto:end -->
 
