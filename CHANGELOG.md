@@ -41,6 +41,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.15.0 release notes（`b33bf5e`）
 - **changelog**：refresh commit records after v2.14.0（`ceda8d9`）
 
 **构建与依赖**
