@@ -302,6 +302,8 @@ func (c *websocketClient) Close() error {
 // shutdown 在服务停机时先取消连接 Context 通知业务停止，再调用 OnShutdown（此时仍可发送消息），
 // 最后发送 1001 关闭帧并关闭连接；OnShutdown 收到的 ctx 为停机预算。
 func (c *websocketClient) shutdown(ctx context.Context) error {
+	// 先登记原因：OnShutdown 期间客户端收到通知后主动断开，也应归为停机而不是客户端关闭。
+	c.setCloseReason(websocketCloseShutdown)
 	// 无效连接没有可取消的上下文，直接交给 close 报告错误。
 	if c.conn != nil {
 		closing := c.isClosing()

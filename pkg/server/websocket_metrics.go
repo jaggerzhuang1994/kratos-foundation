@@ -31,6 +31,7 @@ const (
 )
 
 // websocketConnectionBuckets 覆盖 1 秒到 24 小时：长连接的存活时间远超请求耗时的默认分桶。
+// Foundation metrics.Provider 的秒单位 View 会统一换成 100µs–24h 的桶（同样覆盖这些边界），这里的建议桶供其他 Provider 使用。
 var websocketConnectionBuckets = []float64{1, 5, 30, 60, 300, 900, 1800, 3600, 7200, 21600, 43200, 86400}
 
 // websocketHandleBuckets 覆盖 5ms 到 30s 的单条消息处理耗时。
