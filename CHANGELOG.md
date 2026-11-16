@@ -4,6 +4,16 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.15.0（2026-11-15）
+
 ### 升级风险
 
 - **请求指标的 `code` 标签改为原始状态码与 gRPC 状态名**：`server_requests_code_total`、`server_framework_requests_code_total`、`client_requests_code_total`、`client_calls_code_total` 中，gRPC 由换算后的 HTTP 状态码（NotFound→404、Unavailable→503）改为状态名（`OK`、`NotFound`、`Unavailable` 等）；HTTP 服务端改为实际写出的状态码（业务路由 `ctx.Result(201, …)` 此前记为 200），HTTP 客户端改为收到的原始状态码（201、204、3xx 此前记为 200 或归一化为 500）。按 `code=~"5.."` / `"4.."` 统计错误率的自定义查询与告警不再计入 gRPC 错误，需改为同时匹配状态名，例如 `code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"`；Foundation 自带面板与告警规则已同步。`code` 标签的属性类型由整数改为字符串，Prometheus 中的标签文本不变。
@@ -18,7 +28,24 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**新增**
+
+- ⚠️ 不兼容：**metrics**：请求指标按原始 HTTP 状态码与 gRPC 状态名登记（`9dbaf7c`）
+- **client**：InstrumentHTTP 一律按原始 HTTP 状态码登记（`788069a`）
+- **client**：InstrumentHTTP 默认 operation 改为脱敏后的 URL 路径（`375f3c1`）
+- **client**：不经过 Factory 的 HTTP / gRPC 调用也能计入 client_requests_*（`6894378`）
+
+**修复**
+
+- **client**：修正 InstrumentHTTP 的 3xx 误报、非法 UTF-8 拖垮采集等问题（`19f0ee2`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.14.0（`ceda8d9`）
+
+**构建与依赖**
+
+- **make**：覆盖率与竞态检测合成一轮，TestXxx 检查改为每模块一次 -list（`758d7c7`）
 <!-- changelog:auto:end -->
 
 ## v2.14.0（2026-11-11）
