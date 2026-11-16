@@ -35,8 +35,8 @@ type HTTPInstrumentation struct {
 // 其余含 4 个及以上数字的段（订单号、日期等）记为 {id}。例如 /v2/<key> 记为 /eth-node/v2/{token}。
 // next 为 nil 时使用 http.DefaultTransport。只记录指标：不改变请求、响应与错误，不重试、不加超时、不做链路追踪。
 // 拿到响应时 code 为原始 HTTP 状态码（201、204、302、304、404、503 等原样登记，调用方仍拿到原响应和 nil 错误）；
-// 没有响应的网络错误按框架错误归一化计入（取消 499、超时 504、其他 500）。注意 Factory 客户端的成功调用一律记为 200，
-// 按「code=~"2.."」统计成功率的查询两者一致。耗时截止到收到响应头，不含调用方读取响应体的时间。
+// 没有响应的网络错误按框架错误归一化计入（取消 499、超时 504、其他 500），与 Factory 客户端规则一致。
+// 耗时截止到收到响应头，不含调用方读取响应体的时间。
 // 同一个 Provider 上多次调用共用同一组指标；返回的 RoundTripper 可并发使用，并把 CloseIdleConnections 转发给 next。
 func InstrumentHTTP(provider metrics.Provider, next http.RoundTripper, instrumentation HTTPInstrumentation) (http.RoundTripper, error) {
 	if err := validateDownstreamName(instrumentation.Name); err != nil {
@@ -54,7 +54,7 @@ func InstrumentHTTP(provider metrics.Provider, next http.RoundTripper, instrumen
 
 // InstrumentGRPC 返回自行管理的 gRPC 连接（grpc.NewClient 等）用的 Unary 拦截器，写入与 Factory 客户端相同的
 // client_requests_* 指标（kind=grpc，operation=/<name><完整方法名>，如 /tron-node/protocol.Wallet/GetNowBlock；
-// code 为 gRPC 状态经框架错误归一化后的 HTTP 状态码，与 Factory 客户端一致）。name 的要求同 HTTPInstrumentation.Name。只记录指标，不改变调用结果。
+// code 为 gRPC 状态名，如 OK、NotFound、Unavailable，与 Factory 客户端一致）。name 的要求同 HTTPInstrumentation.Name。只记录指标，不改变调用结果。
 // 流式调用不经过 Unary 拦截器，不记录。
 func InstrumentGRPC(provider metrics.Provider, name string) (stdgrpc.UnaryClientInterceptor, error) {
 	if err := validateDownstreamName(name); err != nil {
@@ -112,7 +112,7 @@ func (t *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	if operation == "" {
 		operation = req.Method
 	}
-	t.recorder.Record(req.Context(), string(transport.KindHTTP), "/"+t.instrumentation.Name+"/"+operation, code, err, duration)
+	t.recorder.RecordHTTP(req.Context(), "/"+t.instrumentation.Name+"/"+operation, code, err, duration)
 	return resp, err
 }
 

@@ -29,7 +29,7 @@ groups:
       - alert: FoundationHighServerErrorRate
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[5m]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[5m]))
             / sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[5m]))
           ) > 0.05
           and on (env, cluster, namespace, app)
@@ -276,7 +276,7 @@ groups:
       - record: app:server_requests:rate5m
         expr: sum by (env, cluster, namespace, app) (rate(server_requests_code_total[5m]))
       - record: app:server_errors:rate5m
-        expr: sum by (env, cluster, namespace, app) (rate(server_requests_code_total{code=~"5.."}[5m]))
+        expr: sum by (env, cluster, namespace, app) (rate(server_requests_code_total{code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[5m]))
       - record: app:server_requests_seconds_bucket:rate5m
         expr: sum by (env, cluster, namespace, app, le) (rate(server_requests_seconds_bucket[5m]))
       - record: app:app_ready:ready
@@ -382,7 +382,7 @@ groups:
       - record: app_downstream:client_requests:rate5m
         expr: sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_requests_code_total[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
       - record: app_downstream:client_errors:rate5m
-        expr: sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_requests_code_total{code=~"5.."}[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
+        expr: sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_requests_code_total{code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
       - record: app_downstream:client_requests_seconds_bucket:rate5m
         expr: sum by (env, cluster, namespace, app, downstream, le) (label_replace(label_replace(rate(client_requests_seconds_bucket[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
       # 按逻辑调用的下游结果：开启重试的客户端额外上报 client_calls_*（重试结束后只记一次最终结果与总耗时）；
@@ -394,7 +394,7 @@ groups:
           or app_downstream:client_requests:rate5m
       - record: app_downstream:client_call_errors:rate5m
         expr: |
-          sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_calls_code_total{code=~"5.."}[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
+          sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_calls_code_total{code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+"))
           or (app_downstream:client_errors:rate5m unless on (env, cluster, namespace, app, downstream) sum by (env, cluster, namespace, app, downstream) (label_replace(label_replace(rate(client_calls_code_total[5m]), "downstream", "$1", "operation", "(.*)"), "downstream", "$1", "operation", "/?([^/]+)/.+")))
       - record: app_downstream:client_calls_seconds_bucket:rate5m
         expr: |
@@ -466,49 +466,49 @@ groups:
       - record: app:server_error_ratio:rate5m
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[5m]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[5m]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[5m]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[5m])) > 0)
       - record: app:server_error_ratio:rate30m
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[30m]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[30m]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[30m]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[30m])) > 0)
       - record: app:server_error_ratio:rate1h
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[1h]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[1h]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[1h]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[1h])) > 0)
       - record: app:server_error_ratio:rate2h
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[2h]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[2h]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[2h]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[2h])) > 0)
       - record: app:server_error_ratio:rate6h
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[6h]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[6h]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[6h]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[6h])) > 0)
       - record: app:server_error_ratio:rate1d
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[1d]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[1d]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[1d]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[1d])) > 0)
       - record: app:server_error_ratio:rate3d
         expr: |
           (
-            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5.."}[3d]))
+            sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true",code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"}[3d]))
             or 0 * sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[3d]))
           )
           / (sum by (env, cluster, namespace, app) (rate(server_requests_code_total{foundation="true"}[3d])) > 0)

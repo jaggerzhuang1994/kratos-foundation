@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-kratos/kratos/v2/transport"
+	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/appinfo"
 	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
@@ -41,7 +42,22 @@ func clientSeries(t *testing.T, provider foundationmetrics.Provider) []string {
 	return out
 }
 
-// 同一错误经 Recorder 与 Client 中间件记录，得到完全相同的序列（指标名、标签名、标签值）：两条路径落在同一组指标上。
+func testProvider(t *testing.T) foundationmetrics.Provider {
+	t.Helper()
+	provider, cleanup, err := foundationmetrics.NewProvider(appinfo.New("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	return provider
+}
+
+// httpOperation 是 operation 为 /node/rpc 的 HTTP 客户端 Transporter，用于对照 Client 中间件。
+type httpOperation struct{ *kratoshttp.Transport }
+
+func (httpOperation) Operation() string { return "/node/rpc" }
+
+// 没有响应的同一错误经 Recorder 与 Client 中间件（HTTP）记录，得到完全相同的序列：两条路径落在同一组指标、同一套规则上。
 func TestClientRecorderMatchesClientMiddleware(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -50,36 +66,24 @@ func TestClientRecorderMatchesClientMiddleware(t *testing.T) {
 		{"unknown", errors.New("dial tcp: connection refused")},
 		{"canceled", context.Canceled},
 		{"deadline", context.DeadlineExceeded},
-		{"success", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			viaMiddleware := func() []string {
-				provider, cleanup, err := foundationmetrics.NewProvider(appinfo.New("test"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer cleanup()
-				mw, err := Client(provider, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ctx := transport.NewClientContext(context.Background(), operationTransport{operation: "/node/rpc"})
-				_, _ = mw(func(context.Context, any) (any, error) { return nil, tc.err })(ctx, nil)
-				return clientSeries(t, provider)
-			}()
-			viaRecorder := func() []string {
-				provider, cleanup, err := foundationmetrics.NewProvider(appinfo.New("test"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer cleanup()
-				recorder, err := NewClientRecorder(provider)
-				if err != nil {
-					t.Fatal(err)
-				}
-				recorder.Record(context.Background(), string(transport.KindGRPC), "/node/rpc", 200, tc.err, time.Millisecond)
-				return clientSeries(t, provider)
-			}()
+			middlewareProvider := testProvider(t)
+			mw, err := Client(middlewareProvider, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := transport.NewClientContext(context.Background(), httpOperation{&kratoshttp.Transport{}})
+			_, _ = mw(func(context.Context, any) (any, error) { return nil, tc.err })(ctx, nil)
+
+			recorderProvider := testProvider(t)
+			recorder, err := NewClientRecorder(recorderProvider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder.RecordHTTP(context.Background(), "/node/rpc", 0, tc.err, time.Millisecond)
+
+			viaMiddleware, viaRecorder := clientSeries(t, middlewareProvider), clientSeries(t, recorderProvider)
 			if strings.Join(viaMiddleware, "\n") != strings.Join(viaRecorder, "\n") {
 				t.Fatalf("series differ\nmiddleware:\n%s\nrecorder:\n%s", strings.Join(viaMiddleware, "\n"), strings.Join(viaRecorder, "\n"))
 			}
@@ -87,41 +91,31 @@ func TestClientRecorderMatchesClientMiddleware(t *testing.T) {
 	}
 }
 
-// 没有错误时原样登记传入的状态码（含 2xx 以外的成功码与 3xx），并与 Client 中间件共用同一组指标实例。
+// 收到响应时原样登记原始状态码（含 2xx 以外的成功码与 3xx）；err 非 nil 时忽略传入的状态码。
 func TestClientRecorderKeepsRawStatusCode(t *testing.T) {
-	provider, cleanup, err := foundationmetrics.NewProvider(appinfo.New("test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
-	if _, err := Client(provider, nil); err != nil {
-		t.Fatal(err)
-	}
+	provider := testProvider(t)
 	recorder, err := NewClientRecorder(provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, code := range []int{201, 204, 302, 304, 404, 503} {
-		recorder.Record(context.Background(), "http", "/site/x", code, nil, time.Millisecond)
+		recorder.RecordHTTP(context.Background(), "/site/x", code, nil, time.Millisecond)
 	}
+	recorder.RecordHTTP(context.Background(), "/site/x", 200, context.DeadlineExceeded, time.Millisecond)
 	got := strings.Join(clientSeries(t, provider), "\n")
-	for _, code := range []string{"201", "204", "302", "304", "404", "503"} {
+	for _, code := range []string{"201", "204", "302", "304", "404", "503", "504"} {
 		if !strings.Contains(got, "code="+code+",") {
 			t.Errorf("code %s missing:\n%s", code, got)
 		}
 	}
-	if strings.Contains(got, "code=500") || strings.Contains(got, "code=200") {
+	if strings.Contains(got, "code=200") || strings.Contains(got, "code=500") {
 		t.Fatalf("raw status codes were rewritten:\n%s", got)
 	}
 }
 
 // 同一 Provider 上中间件与 Recorder 记录相同标签时合并为一条序列（标签类型一致）；类型不一致会产生重复序列、采集报错。
 func TestClientRecorderSharesSeriesWithMiddleware(t *testing.T) {
-	provider, cleanup, err := foundationmetrics.NewProvider(appinfo.New("test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
+	provider := testProvider(t)
 	mw, err := Client(provider, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -130,9 +124,9 @@ func TestClientRecorderSharesSeriesWithMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := transport.NewClientContext(context.Background(), operationTransport{operation: "/node/rpc"})
-	_, _ = mw(func(context.Context, any) (any, error) { return nil, nil })(ctx, nil)
-	recorder.Record(context.Background(), string(transport.KindGRPC), "/node/rpc", 200, nil, time.Millisecond)
+	ctx := transport.NewClientContext(context.Background(), httpOperation{&kratoshttp.Transport{}})
+	_, _ = mw(func(context.Context, any) (any, error) { return nil, errors.New("refused") })(ctx, nil)
+	recorder.RecordHTTP(context.Background(), "/node/rpc", 0, errors.New("refused"), time.Millisecond)
 	families, err := provider.PrometheusGatherer().Gather()
 	if err != nil {
 		t.Fatalf("gather failed (duplicate series?): %v", err)

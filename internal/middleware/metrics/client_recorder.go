@@ -2,57 +2,36 @@ package metrics
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	metrics2 "github.com/go-kratos/kratos/v2/middleware/metrics"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
+	"github.com/go-kratos/kratos/v2/transport"
 
-	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 )
 
-// ClientRecorder 直接记录一次客户端请求，供不经过 Kratos 中间件链、需要按原始状态码登记的调用使用。
-// 指标与 Client 中间件同名同实例：client_requests_code_total{kind,operation,code,reason}、
-// client_requests_seconds{kind,operation}；标签名与类型（code 为整数）和 Kratos 指标中间件一致。
+// ClientRecorder 直接记录一次 HTTP 客户端请求，供不经过 Kratos 中间件链的调用使用（pkg/client 的 InstrumentHTTP）。
+// 与 Client 中间件写入同一组 client_requests_* 指标，标签与状态码规则一致。
 type ClientRecorder struct {
-	// requests 是 client_requests_code_total。
-	requests metric.Int64Counter
-	// seconds 是 client_requests_seconds。
-	seconds metric.Float64Histogram
+	// metrics 与 Client 中间件同名同实例。
+	metrics *requestMetrics
 }
 
 // NewClientRecorder 在启动期创建（或复用同一 Provider 上已创建的）客户端请求指标。
 func NewClientRecorder(provider metrics.Provider) (*ClientRecorder, error) {
-	meter := provider.Meter(meterName)
-	requests, err := metrics2.DefaultRequestsCounter(meter, metrics2.DefaultClientRequestsCounterName)
+	m, err := newRequestMetrics(provider, metrics2.DefaultClientRequestsCounterName, clientSecondsHistogramName)
 	if err != nil {
-		return nil, fmt.Errorf("create client requests counter: %w", err)
+		return nil, err
 	}
-	seconds, err := metrics2.DefaultSecondsHistogram(meter, clientSecondsHistogramName)
-	if err != nil {
-		return nil, fmt.Errorf("create client seconds histogram: %w", err)
-	}
-	return &ClientRecorder{requests: requests, seconds: seconds}, nil
+	return &ClientRecorder{metrics: m}, nil
 }
 
-// Record 记录一次请求。err 非 nil 表示没有拿到响应，code 与 reason 按与 Client 中间件相同的错误归一化得到
-// （取消 499、超时 504、其他 500），忽略传入的 code；err 为 nil 时原样使用 code（原始 HTTP 状态码），reason 为空。
-func (r *ClientRecorder) Record(ctx context.Context, kind, operation string, code int, err error, duration time.Duration) {
-	reason := ""
+// RecordHTTP 记录一次 HTTP 请求：收到响应时 status 为原始状态码、err 为 nil；没有响应时 err 非 nil，
+// code 按与 Client 中间件相同的错误归一化得到（取消 499、超时 504、其他 500）。
+func (r *ClientRecorder) RecordHTTP(ctx context.Context, operation string, status int, err error, duration time.Duration) {
 	if err != nil {
-		state := foundationerrors.FromError(foundationerrors.Normalize(err))
-		code, reason = int(state.Code), state.Reason
+		status = 0
 	}
-	r.requests.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("kind", kind),
-		attribute.String("operation", operation),
-		attribute.Int("code", code),
-		attribute.String("reason", reason),
-	))
-	r.seconds.Record(ctx, duration.Seconds(), metric.WithAttributes(
-		attribute.String("kind", kind),
-		attribute.String("operation", operation),
-	))
+	code, reason := statusLabels(transport.KindHTTP, err, status)
+	r.metrics.record(ctx, string(transport.KindHTTP), operation, code, reason, duration)
 }

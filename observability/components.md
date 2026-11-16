@@ -10,8 +10,8 @@
 
 | 分区 | 当前指标与额外筛选 | 启用方式与边界 |
 | --- | --- | --- |
-| Server | server_requests_code_total、server_requests_seconds；operation/kind | Foundation HTTP/gRPC unary 指标中间件；健康检查、反射、kratos.api.Metadata 等框架端点改记 server_framework_requests_code_total / server_framework_requests_seconds，不计入业务请求；不保证覆盖 panic、前置 Deadline 拒绝、直接 ResponseWriter 写出的状态码；gRPC Stream、WebSocket 生命周期不在此统计内 |
-| Client | client_requests_code_total、client_requests_seconds（每次尝试）；开启重试时另有 client_calls_code_total、client_calls_seconds（逻辑调用）；operation/kind | 使用 Foundation Client Factory 且 middleware.metrics.disable 未开启；HTTP 只有 Invoke 经过指标中间件，直接 Do 绕过；gRPC Stream、任意 net/http 或第三方 SDK 不自动覆盖 |
+| Server | server_requests_code_total、server_requests_seconds；operation/kind | Foundation HTTP/gRPC unary 指标中间件；健康检查、反射、kratos.api.Metadata 等框架端点改记 server_framework_requests_code_total / server_framework_requests_seconds，不计入业务请求；`code`：HTTP 为实际写出的状态码（业务路由用 ctx.Result / Response 写出的 201、204 等原样记录），gRPC 为状态名（OK、NotFound、Unavailable 等）；HTTP 状态码依赖 Foundation HTTP Server 的状态记录 filter，业务用 http.Filter 覆盖框架 filter 时退回按错误推导（成功 200、失败为归一化后的状态码）；不保证覆盖前置 Deadline 拒绝；gRPC Stream、WebSocket 生命周期不在此统计内 |
+| Client | client_requests_code_total、client_requests_seconds（每次尝试）；开启重试时另有 client_calls_code_total、client_calls_seconds（逻辑调用）；operation/kind | 使用 Foundation Client Factory 且 middleware.metrics.disable 未开启；`code`：HTTP 为收到的原始状态码，没有响应时为归一化后的状态码（取消 499、超时 504、其他 500），gRPC 为状态名；HTTP 只有 Invoke 经过指标中间件，直接 Do 绕过；gRPC Stream 不覆盖；自建 net/http、go-ethereum rpc、原生 gRPC 连接用 client.InstrumentHTTP / InstrumentGRPC 接入 |
 | Database | go_sql_*、database_sql_operations_total、database_sql_operation_duration_seconds；db_name | NewManager 注入 Provider，database.metrics.disable 未开启；池指标覆盖已创建连接池，SQL 指标来自 GORM 回调，含回调处理，不覆盖原生 sql.DB、事务控制语句或游标后续扫描 |
 | Redis | db_client_connections_*；redis_connection/pool_name/state/type/status | Redis Manager 创建 client 且 redis.metrics.disable 未开启；redisotel v9.17.2 观察应用客户端，不是 Redis server；建连与命令/pipeline 分开 |
 | Cache | business_cache_lookups_total、business_cache_loads_total、business_cache_load_duration_seconds；cache_name | 业务调用 metrics.NewCacheMetrics 的 Hit/Miss/Error/Load；不能从 Redis 连接池复用推导缓存命中率 |
@@ -32,7 +32,7 @@ Job 任务名标签为 `job_name`。v2.10.1 及以前用的是 `job`，与 Prome
 
 详情页保留 79 张数据图，将同类信号放在一起；每个分区可折叠。Server/Client 端点表合并当前 QPS、所选窗口请求增量、5xx 比例及 P95/P99，默认按 5xx 比例排序。窗口请求数由 `increase` 外推，可能非整数；QPS、比例和分位数用 `$__rate_interval`，与窗口总量不是同一时间口径。表格链接可查看该应用端点趋势、服务总览或当前筛选对象的资源；不从 Node 名称或拼接视图标签推测 Pod。
 
-- Server/Client 将 4xx/5xx 比例及平均/P95/P99 分别放到组合图中。结果码只代表当前中间件观测到的返回结果，不等同全部网络请求的最终状态；无请求时比例与延迟保持无数据。
+- Server/Client 将 4xx/5xx 比例及平均/P95/P99 分别放到组合图中。gRPC 记录状态名，面板与告警的「5xx」同时匹配 gRPC 服务端错误状态（Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss），「4xx」同时匹配客户端错误状态（Canceled、InvalidArgument、NotFound 等），与 gRPC 状态到 HTTP 状态的标准对应一致；自定义查询按 `code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"` 统计服务端错误。无请求时比例与延迟保持无数据。
 - P95/P99 先汇总同一分组的直方图桶再计算，不平均实例分位数。通过 Foundation Provider 创建且 `Unit == "s"` 的 OTel Histogram 使用统一 View：26 个有限桶覆盖 0.0001～86400 秒，覆盖 instrument 的建议桶；超过 86400 秒仍计入 sum/count，但长尾分位数缺少分辨率。毫秒、纳秒或未声明单位的 instrument，以及 GORM 原生 Prometheus collector，不受该 View 影响。具体边界与滚动升级的混桶风险见 [Metrics 秒单位直方图](../pkg/metrics/README.md#秒单位直方图)。
 - DB 组合图同时展示使用中、空闲和最大连接；上限为 0 表示无限池，混合有限/无限池时不能用汇总上限计算总利用率。独立的最忙利用率先逐实例计算，再取当前分组最大值，排除无限池；等待速率和平均等待时间来自 sql.DB 获取连接的累计等待，不是 SQL 执行耗时。
 - Foundation 不在应用进程执行 MySQL `SHOW STATUS`。MySQL 全局状态、InnoDB 和复制指标由独立 `mysqld-exporter` 等基础设施采集器提供，与应用连接池指标分开解释。

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,5 +102,42 @@ func TestClosingBuiltHTTPClientCancelsResponseBody(t *testing.T) {
 			<-done
 			t.Error("client close did not cancel in-flight HTTP body")
 		}
+	}
+}
+
+// Factory 的 HTTP 客户端按收到的原始状态码登记：Invoke 把 2xx 都当成功、把非 2xx 转成错误，状态码由传输层交给指标中间件。
+func TestRequestLifetimeReportsRawStatusToMetrics(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/created":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case "/accepted":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":404,"reason":"NOT_FOUND","message":"missing"}`))
+		}
+	}))
+	defer server.Close()
+	builder := newTestRealBuilder(t, nil)
+	result, err := builder.build(t.Context(), newClientSpec("raw-status", &config_pb.ClientOption{Protocol: config_pb.Protocol_HTTP.Enum(), Target: server.URL}, nil, observability.Defaults{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = result.close() }()
+	for _, path := range []string{"/created", "/accepted"} {
+		if err := result.httpClient.Invoke(t.Context(), http.MethodGet, path, nil, &map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := result.httpClient.Invoke(t.Context(), http.MethodGet, "/missing", nil, &map[string]any{}); err == nil {
+		t.Fatal("404 should be returned as error")
+	}
+	got := clientCodeCounts(t, builder, "client_requests_code_total")
+	if got["201"] != 1 || got["202"] != 1 || got["404"] != 1 || got["200"] != 0 || len(got) != 3 {
+		t.Fatalf("codes = %v, want raw 201, 202, 404", got)
 	}
 }

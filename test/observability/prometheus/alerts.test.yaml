@@ -72,6 +72,30 @@ tests:
               summary: 应用 5xx 比例超过 5%，且最近 5 分钟请求至少 100 次
               runbook: observability/troubleshooting.md#foundationhighservererrorrate
         eval_time: 12m
+  - name: gRPC 状态名按服务端错误计入（Unavailable 计入、NotFound 不计入）
+    interval: 1m
+    input_series:
+      - series: server_requests_code_total{foundation="true",env="prod",cluster="c1",namespace="apps",app="stock",code="Unavailable"}
+        values: 0+20x20
+      - series: server_requests_code_total{foundation="true",env="prod",cluster="c1",namespace="apps",app="stock",code="OK"}
+        values: 0+80x20
+      - series: server_requests_code_total{foundation="true",env="prod",cluster="c1",namespace="apps",app="catalog",code="NotFound"}
+        values: 0+20x20
+      - series: server_requests_code_total{foundation="true",env="prod",cluster="c1",namespace="apps",app="catalog",code="OK"}
+        values: 0+80x20
+    alert_rule_test:
+      - alertname: FoundationHighServerErrorRate
+        exp_alerts:
+          - exp_labels:
+              env: prod
+              cluster: c1
+              namespace: apps
+              app: stock
+              severity: warning
+            exp_annotations:
+              summary: 应用 5xx 比例超过 5%，且最近 5 分钟请求至少 100 次
+              runbook: observability/troubleshooting.md#foundationhighservererrorrate
+        eval_time: 12m
   - name: 低流量即使全部 500 也不触发阈值告警
     interval: 1m
     input_series:

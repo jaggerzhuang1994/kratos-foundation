@@ -269,7 +269,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..\"}[$__rate_interval])) or 0 * sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval])) or 0 * sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -397,7 +397,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=\"429\"}[$__rate_interval])) or 0 * sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"429|ResourceExhausted\"}[$__rate_interval])) or 0 * sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum(rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -461,7 +461,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..\"}[$__rate_interval])) or 0 * sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]))) / (sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval])) or 0 * sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]))) / (sum(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval])) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -609,7 +609,7 @@
         },
         {
           "refId": "B",
-          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -617,7 +617,7 @@
         },
         {
           "refId": "C",
-          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=\"429\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"429|ResourceExhausted\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -863,7 +863,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval])) or 0 * sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval]))) / (sum by (namespace,app,operation) (rate(server_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${route}\"}[$__rate_interval])) > 0)",
           "legendFormat": "{{app}} / {{operation}}",
           "range": true
         }
@@ -1018,7 +1018,7 @@
         },
         {
           "refId": "B",
-          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
+          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -1034,7 +1034,7 @@
         },
         {
           "refId": "D",
-          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
+          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_calls_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -1275,7 +1275,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace,app,downstream,code,reason) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code!~\"2..\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0",
+          "expr": "sum by (namespace,app,downstream,code,reason) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code!~\"2..|OK\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -1421,7 +1421,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
+          "expr": "(sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\",code=~\"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) or 0 * sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\"))) / (sum by (namespace,app,downstream) (label_replace(label_replace(rate(client_requests_code_total{namespace=~\"${namespace}\",app=~\"${app}\",operation=~\"${client_operation}\"}[$__rate_interval]), \"downstream\", \"$1\", \"operation\", \"(.*)\"), \"downstream\", \"$1\", \"operation\", \"/?([^/]+)/.+\")) > 0)",
           "legendFormat": "{{app}} → {{downstream}}",
           "range": true
         }

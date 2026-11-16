@@ -4,6 +4,11 @@
 
 ## 计划中
 
+### 升级风险
+
+- **请求指标的 `code` 标签改为原始状态码与 gRPC 状态名**：`server_requests_code_total`、`server_framework_requests_code_total`、`client_requests_code_total`、`client_calls_code_total` 中，gRPC 由换算后的 HTTP 状态码（NotFound→404、Unavailable→503）改为状态名（`OK`、`NotFound`、`Unavailable` 等）；HTTP 服务端改为实际写出的状态码（业务路由 `ctx.Result(201, …)` 此前记为 200），HTTP 客户端改为收到的原始状态码（201、204、3xx 此前记为 200 或归一化为 500）。按 `code=~"5.."` / `"4.."` 统计错误率的自定义查询与告警不再计入 gRPC 错误，需改为同时匹配状态名，例如 `code=~"5..|Unknown|DeadlineExceeded|Unimplemented|Internal|Unavailable|DataLoss"`；Foundation 自带面板与告警规则已同步。`code` 标签的属性类型由整数改为字符串，Prometheus 中的标签文本不变。
+- **HTTP Server 新增最外层 filter 记录实际写出的状态码**：包装 ResponseWriter 并转发 Flusher、Hijacker 与 Unwrap（http.ResponseController）。`http.Filter` 是覆盖式选项，业务再传 `http.Filter` 会同时覆盖请求体上限与状态记录 filter（此前已会覆盖请求体上限），此时 HTTP 状态码退回按错误推导。
+
 ### 新增
 
 - **`client.InstrumentHTTP` / `client.InstrumentGRPC`：不经过 Factory 的调用也计入 `client_requests_*`**：包装业务自建的 `http.RoundTripper`（含 go-ethereum `rpc.WithHTTPClient`）与原生 gRPC 连接的 Unary 拦截器，写入与 Factory 客户端同名同标签的指标，`operation` 为 `/<下游名>/<操作>`（HTTP 默认取逐段脱敏后的 URL 路径，ID、订单号、日期记为 `{id}`，密钥、地址与非法 UTF-8 记为 `{token}`；拿到响应时 code 一律为原始 HTTP 状态码，网络错误按框架错误归一化），现有面板与下游告警直接覆盖。只记录指标，不改变请求、响应与错误；不影响既有客户端。用法见 [client 包说明](pkg/client/README.md#不经过-factory-的调用计入指标)。

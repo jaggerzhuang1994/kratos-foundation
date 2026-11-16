@@ -205,8 +205,8 @@ func TestInstrumentGRPCRecordsStatus(t *testing.T) {
 		}
 	}
 	got := clientRequests(t, provider)
-	// 状态码经与 Factory 客户端相同的错误归一化：NotFound 为 404；没有结构化详情的 Unavailable 归为 500，与 Factory 客户端的 client_requests_* 一致
-	for _, key := range []string{"grpc /tron-node/protocol.Wallet/GetNowBlock 200", "grpc /tron-node/protocol.Wallet/GetNowBlock 404", "grpc /tron-node/protocol.Wallet/GetNowBlock 500"} {
+	// code 为 gRPC 状态名，与 Factory 客户端一致
+	for _, key := range []string{"grpc /tron-node/protocol.Wallet/GetNowBlock OK", "grpc /tron-node/protocol.Wallet/GetNowBlock NotFound", "grpc /tron-node/protocol.Wallet/GetNowBlock Unavailable"} {
 		if got[key] != 1 {
 			t.Errorf("%s = %v, all: %v", key, got[key], got)
 		}
