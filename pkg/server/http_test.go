@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/appinfo"
+	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
+	"google.golang.org/protobuf/proto"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -437,5 +440,82 @@ func TestHTTPServerDoesNotExposeDefaultMuxPprof(t *testing.T) {
 		if recorder.Code != want {
 			t.Errorf("%s = %d, want %d", path, recorder.Code, want)
 		}
+	}
+}
+
+// 业务用 http.Filter 注册自己的 filter（如 CORS）时，框架的请求体上限与状态码记录仍然生效：
+// http.Filter 是覆盖式选项，框架 filter 不再经由它注册，而是包在 Server Handler 的最外层。
+func TestHTTPBusinessFilterKeepsFrameworkFilters(t *testing.T) {
+	provider, closeProvider, err := foundationmetrics.NewProvider(appinfo.New("business-filter-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeProvider)
+	spec := NewSpec()
+	var handler HTTPServer
+	spec.HTTP().Option(kratoshttp.Filter(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Business-Filter", "1")
+			next.ServeHTTP(w, r)
+		})
+	}))
+	spec.HTTP().Register(func(srv HTTPServer) error {
+		handler = srv
+		srv.Route("/items").POST("/", func(ctx kratoshttp.Context) error {
+			var input map[string]any
+			if err := ctx.Bind(&input); err != nil {
+				return err
+			}
+			reply, err := ctx.Middleware(func(context.Context, any) (any, error) { return input, nil })(ctx, &input)
+			if err != nil {
+				return err
+			}
+			return ctx.Result(http.StatusCreated, reply)
+		})
+		return nil
+	})
+	manager := testconfig.New(t, "server", &config_pb.Server{Http: &config_pb.HttpServerOption{
+		RequestBody: &config_pb.HttpServerOption_RequestBody{MaxBytes: proto.Int64(32)},
+	}})
+	_, cleanup, err := NewRuntime(manager, newRuntimeTestLogger(t), provider,
+		runtimeTestTracingProvider{provider: tracenoop.NewTracerProvider()}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/items", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		return recorder
+	}
+	if got := post(`{"name":"a"}`); got.Code != http.StatusCreated || got.Header().Get("X-Business-Filter") != "1" {
+		t.Fatalf("small body: status=%d business filter=%q", got.Code, got.Header().Get("X-Business-Filter"))
+	}
+	if got := post(`{"name":"` + strings.Repeat("x", 64) + `"}`); got.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("request body limit dropped by business filter: status=%d", got.Code)
+	}
+	families, err := provider.PrometheusGatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := 0.0
+	for _, family := range families {
+		if family.GetName() != "server_requests_code_total" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "code" && l.GetValue() == "201" {
+					created += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if created != 1 {
+		t.Fatalf("status recording dropped by business filter: code=201 count=%v", created)
 	}
 }
