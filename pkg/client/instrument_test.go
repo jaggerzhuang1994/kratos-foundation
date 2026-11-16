@@ -167,7 +167,7 @@ func TestInstrumentHTTPDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("empty operation and empty path should fall back to method: %v", clientRequests(t, provider))
 	}
 
-	for _, name := range []string{"", " node", "a/b"} {
+	for _, name := range []string{"", " node", "a/b", "bad\xff"} {
 		if _, err := client.InstrumentHTTP(provider, nil, client.HTTPInstrumentation{Name: name}); err == nil {
 			t.Errorf("name %q accepted", name)
 		}
@@ -272,5 +272,108 @@ func TestInstrumentHTTPExplicitOperationWins(t *testing.T) {
 	}
 	if got := clientRequests(t, provider)["http /merchant-callback/POST 200"]; got != 1 {
 		t.Fatalf("explicit operation ignored: %v", clientRequests(t, provider))
+	}
+}
+
+// 1xx / 3xx 不是失败：http.Client 跟随重定向时每一跳都经过 RoundTrip，不能把 302 记成 5xx。
+func TestInstrumentHTTPRedirectIsNotFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	t.Cleanup(server.Close)
+	provider := instrumentProvider(t)
+	rt, err := client.InstrumentHTTP(provider, server.Client().Transport, client.HTTPInstrumentation{Name: "site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: rt}).Get(server.URL + "/old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("status = %d, want 304 after redirect", resp.StatusCode)
+	}
+	got := clientRequests(t, provider)
+	for key := range got {
+		if strings.HasSuffix(key, " 500") {
+			t.Fatalf("redirect or 304 recorded as failure: %v", got)
+		}
+	}
+	if got["http /site/old 200"] != 1 || got["http /site/new 200"] != 1 {
+		t.Fatalf("redirect hops = %v, want old and new each recorded once as 200", got)
+	}
+}
+
+type idleCloser struct {
+	http.RoundTripper
+	closed int
+}
+
+func (c *idleCloser) CloseIdleConnections() { c.closed++ }
+
+// http.Client.CloseIdleConnections 要能穿过包装关闭底层连接池（go-ethereum rpc 客户端 Close 时会调用）。
+func TestInstrumentHTTPForwardsCloseIdleConnections(t *testing.T) {
+	next := &idleCloser{RoundTripper: http.DefaultTransport}
+	rt, err := client.InstrumentHTTP(instrumentProvider(t), next, client.HTTPInstrumentation{Name: "node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&http.Client{Transport: rt}).CloseIdleConnections()
+	if next.closed != 1 {
+		t.Fatalf("CloseIdleConnections forwarded %d times, want 1", next.closed)
+	}
+}
+
+// 较短的字母数字编号与非法 UTF-8 的段也要脱敏，避免序列数随订单号增长、标签值不合法。
+func TestInstrumentHTTPSanitizesShortIDsAndInvalidUTF8(t *testing.T) {
+	provider := instrumentProvider(t)
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	rt, err := client.InstrumentHTTP(provider, next, client.HTTPInstrumentation{Name: "shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{"/orders/ORD20261115/detail", "orders/{id}/detail"},
+		{"/v1/report/2026-11-15", "v1/report/{id}"},
+		{"/files/%ff%fe", "files/{token}"},
+		{"/v2/eth2/status", "v2/eth2/status"},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, "http://shop.invalid"+tc.raw, nil)
+		if _, err := rt.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+		key := "http /shop/" + tc.want + " 200"
+		if got := clientRequests(t, provider)[key]; got != 1 {
+			t.Errorf("%s: %s = %v, all: %v", tc.raw, key, got, clientRequests(t, provider))
+		}
+	}
+}
+
+// Operation 返回非法 UTF-8 时替换掉坏字节：否则整个注册表采集失败，进程的 /metrics 整页不可用。
+func TestInstrumentHTTPOperationInvalidUTF8KeepsMetricsScrapable(t *testing.T) {
+	provider := instrumentProvider(t)
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	rt, err := client.InstrumentHTTP(provider, next, client.HTTPInstrumentation{
+		Name:      "node",
+		Operation: func(*http.Request) string { return "rpc\xff" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "http://node.invalid/", nil)
+	if _, err := rt.RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	if got := clientRequests(t, provider)["http /node/rpc? 200"]; got != 1 {
+		t.Fatalf("invalid UTF-8 operation not replaced: %v", clientRequests(t, provider))
 	}
 }

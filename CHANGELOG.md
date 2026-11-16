@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **`client.InstrumentHTTP` / `client.InstrumentGRPC`：不经过 Factory 的调用也计入 `client_requests_*`**：包装业务自建的 `http.RoundTripper`（含 go-ethereum `rpc.WithHTTPClient`）与原生 gRPC 连接的 Unary 拦截器，写入与 Factory 客户端同名同标签的指标，`operation` 为 `/<下游名>/<操作>`（HTTP 默认取逐段脱敏后的 URL 路径，ID 记为 `{id}`、密钥与地址记为 `{token}`），现有面板与下游告警直接覆盖。只记录指标，不改变请求、响应与错误；不影响既有客户端。用法见 [client 包说明](pkg/client/README.md#不经过-factory-的调用计入指标)。
+- **`client.InstrumentHTTP` / `client.InstrumentGRPC`：不经过 Factory 的调用也计入 `client_requests_*`**：包装业务自建的 `http.RoundTripper`（含 go-ethereum `rpc.WithHTTPClient`）与原生 gRPC 连接的 Unary 拦截器，写入与 Factory 客户端同名同标签的指标，`operation` 为 `/<下游名>/<操作>`（HTTP 默认取逐段脱敏后的 URL 路径，ID、订单号、日期记为 `{id}`，密钥、地址与非法 UTF-8 记为 `{token}`；4xx / 5xx 按实际状态码、1xx / 3xx 记为 200），现有面板与下游告警直接覆盖。只记录指标，不改变请求、响应与错误；不影响既有客户端。用法见 [client 包说明](pkg/client/README.md#不经过-factory-的调用计入指标)。
 
 <!-- changelog:auto:start -->
 ### 提交记录
