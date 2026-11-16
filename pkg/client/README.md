@@ -299,6 +299,47 @@ flowchart TD
 
 共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
 
+## 不经过 Factory 的调用计入指标
+
+业务自行创建的 `http.Client`、go-ethereum `rpc` 客户端或原生 `grpc.ClientConn` 不经过 Factory 的中间件链，默认没有 `client_requests_*`。
+`InstrumentHTTP` / `InstrumentGRPC` 让这些调用写入同一组指标（同名计数器与直方图、相同的 `kind`、`operation`、`code`、`reason` 标签），
+现有面板与「下游调用」告警无需修改即可覆盖：
+
+```go
+// 商户回调：operation 为 /merchant-callback/POST
+rt, err := client.InstrumentHTTP(metricsProvider, transport, client.HTTPInstrumentation{Name: "merchant-callback"})
+if err != nil {
+    return err
+}
+callbackClient := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+
+// JSON-RPC 节点：第二段由调用方给出固定的低基数名称，例如按链区分
+nodeRT, err := client.InstrumentHTTP(metricsProvider, nil, client.HTTPInstrumentation{
+    Name:      "eth-node",
+    Operation: func(*http.Request) string { return "rpc" },
+})
+if err != nil {
+    return err
+}
+rpcClient, err := rpc.DialOptions(ctx, endpoint, rpc.WithHTTPClient(&http.Client{Transport: nodeRT}))
+
+// 原生 gRPC：operation 为 /tron-node/protocol.Wallet/GetNowBlock
+interceptor, err := client.InstrumentGRPC(metricsProvider, "tron-node")
+if err != nil {
+    return err
+}
+conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(interceptor))
+```
+
+- `operation` 固定为 `/<Name>/<操作>`：告警按第一段归为一个下游（`downstream`），所以 `Name` 必填、不能含 `/`。HTTP 的第二段默认是请求方法，`Operation` 返回空串时同样回退到方法。
+  两段都必须是固定的低基数值，不能放完整 URL、路径参数、商户地址或 ID。
+- `code`：HTTP 为实际响应状态码（非 2xx 也按原值记录，调用方拿到的仍是原响应和 nil 错误）；网络错误按框架错误归一化计入（取消 499、超时 504、其他 500）。
+  gRPC 状态经同一套归一化换算为 HTTP 状态码，与 Factory 客户端一致（例如 NotFound 为 404，没有结构化详情的 Unavailable 为 500）。
+- 只记录指标：不改变请求、响应和错误，不重试、不加超时、不做链路追踪与访问日志；这些仍由调用方负责。每次 HTTP `RoundTrip` 记一次，`http.Client` 跟随重定向时每一跳各记一次。
+- 只写 `client_requests_*`（每次实际请求），不写 `client_calls_*`：调用方自己重试时，告警退回按 `client_requests_*` 统计。
+- `InstrumentHTTP` 的 `next` 为 nil 时使用 `http.DefaultTransport`；返回的 RoundTripper 可并发使用，`next` 的连接池仍由调用方所有。`InstrumentGRPC` 只覆盖 Unary 调用，流式调用不记录。
+- 同一个 Provider 上可多次调用，共用同一组指标。
+
 ## 可运行的组合用例
 
 参见[核心组件集成用例](../../test/README.md)，从仓库根目录运行 `make test-components`，覆盖配置、SQLite 事务与 HTTP 客户端组合的成功、失败及资源释放场景。
