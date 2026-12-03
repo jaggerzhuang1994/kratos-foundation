@@ -1,6 +1,14 @@
 # Foundation 服务器插件
 
-业务 app 在 Boot 中调用 `spec.Use(gatewayroutes.Install)` 即可启用插件。`*bootstrap.Spec` 和 `*server.Spec` 都提供这个入口。插件实现 `func(plugin.Host) error`，其运行时代码可仅依赖 `pkg/plugin`、标准库及它自己使用的 protobuf 包。
+业务 app 可以空导入第三方库提供的 `autoinstall` 包来启用插件。只想在指定应用启用，或需要由 Wire 提供依赖时，可以在该应用的 Boot 中调用 `spec.Use(gatewayroutes.Install)`。`*bootstrap.Spec` 和 `*server.Spec` 都提供这个入口。插件实现 `func(plugin.Host) error`，其运行时代码可仅依赖 `pkg/plugin`、标准库及它自己使用的 protobuf 包。
+
+## 空导入启用
+
+由第三方库将 `plugin.Register("唯一名称", Install)` 放入独立包的 `init` 中，并检查返回的错误。业务入口导入这个包后，进程内的每个 Foundation 服务器都会安装该插件。只使用插件的 protobuf 协议包时，客户端也可以读取扩展字段。完整的[业务接入示例](../../examples/routeplugin/README.md)包含可以直接运行的测试。
+
+`init` 只登记无状态安装函数。首次调用 `plugin.Registered()` 时冻结声明，每次服务器组装先按名称顺序安装自动插件，再按调用顺序安装 `Use` 声明的插件。无效名称、重复名称、nil 安装函数或冻结后登记都会返回错误。插件安装期间只持有本次实例的端点和路由，注册表的锁在执行安装函数之前释放。
+
+同一个插件选择一种启用方式。显式 `Use` 接收函数，重复传入会重复执行。多个安装函数声明同一管理路由时，组装失败。
 
 ## 在业务 proto 中声明 option
 
@@ -8,15 +16,15 @@
 
 ```proto
 service Catalog {
-  option (gateway.audience) = "shop";
+  option (example.gateway.audience) = "shop";
   rpc List(ListRequest) returns (ListReply) {
     option (google.api.http) = { get: "/catalog" };
-    option (gateway.required_scope) = "catalog.read";
+    option (example.gateway.required_scope) = "catalog.read";
   }
 }
 ```
 
-这两个字段分别扩展 `google.protobuf.MethodOptions` 和 `google.protobuf.ServiceOptions`，使用运行时保留的 options。插件导入定义扩展的 Go 生成包，就可以用其 `E_RequiredScope` 和 `E_Audience` 读取有类型的值。可编译的[完整 proto](testdata/routefixture/contract.proto) 和[实际管理监听测试](plugin_test.go)演示了这条链路。
+这两个字段分别扩展 `google.protobuf.MethodOptions` 和 `google.protobuf.ServiceOptions`，使用运行时保留的 options。插件导入定义扩展的 Go 生成包，就可以用其 `E_RequiredScope` 和 `E_Audience` 读取有类型的值。可编译的[业务 proto](../../examples/routeplugin/testdata/routefixture/contract.proto) 和[实际管理监听测试](../../examples/routeplugin/autoinstall/register_test.go)演示了这条链路。
 
 ## 在插件中读取声明
 

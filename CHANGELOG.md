@@ -8,6 +8,7 @@
 
 - `spec.Management().Handle(method, path, handler)` 支持业务在独立 HTTP 管理端口声明路由，使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。详细用法见 [管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
 - `spec.Use(...)` 支持按应用安装第三方服务器插件。插件可读取已注册的 gRPC service、业务端点及 protobuf options，在同一次组装中声明管理路由。见[插件契约](pkg/plugin/README.md)。
+- 第三方库可在独立的 `autoinstall` 包中调用 `plugin.Register`。业务入口空导入后，每个服务器实例都会用自己的端点快照安装插件。见[路由清单接入示例](examples/routeplugin/README.md)。
 
 <!-- changelog:auto:start -->
 ### 提交记录

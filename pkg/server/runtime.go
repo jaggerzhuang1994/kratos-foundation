@@ -15,6 +15,7 @@ import (
 	foundationconfig "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/config"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
@@ -133,8 +134,9 @@ func NewRuntime(
 		return fail(err)
 	}
 	routes := spec.management.routes
-	if len(spec.plugins) > 0 {
-		routes, err = spec.installPlugins(endpoints, config.GetHttp().GetPathPrefix(), index, grpcServices)
+	installers := append(plugin.Registered(), spec.plugins...)
+	if len(installers) > 0 {
+		routes, err = spec.installPlugins(installers, endpoints, config.GetHttp().GetPathPrefix(), index, grpcServices)
 		if err != nil {
 			return fail(err)
 		}

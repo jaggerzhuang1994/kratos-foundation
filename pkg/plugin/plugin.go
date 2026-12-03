@@ -11,7 +11,7 @@ import (
 // 每次调用应创建本实例所需的状态。额外的依赖由插件构造函数显式接收。
 type Installer func(Host) error
 
-// Host 只在当前 Installer 调用期间使用。各插件按声明顺序串行安装。
+// Host 只在当前 Installer 调用期间使用。自动插件按名称、当前应用的插件按声明顺序串行安装。
 type Host interface {
 	// Endpoints 返回当前实例业务 HTTP 和 gRPC 端点的独立切片。proto 描述符为只读。
 	Endpoints() []Endpoint

@@ -34,7 +34,7 @@ func Boot(_ bootstrap.InfrastructureBootstrap, spec *bootstrap.Spec, task *jobim
 
 在业务 Boot 中调用 `spec.Management().Handle(method, path, handler)` 可以向独立管理监听登记 HTTP 路由。监听和匹配规则见[管理 HTTP 路由](../server/README.md#自定义管理-http-路由)。
 
-使用第三方服务器插件时，在同一 Boot 中调用 `spec.Use(gatewayroutes.Install)`。若插件需要配置或 Logger，可将依赖注入插件构造函数，再把返回的 `plugin.Installer` 传给 `Use`。Wire 经 `NewServerBootstrap` 构造服务器时按声明顺序安装。见[插件契约与 option 示例](../plugin/README.md)。
+使用第三方服务器插件时，可在业务入口空导入插件提供的 `autoinstall` 包。若需按应用启用或注入 Logger 等依赖，可在 Boot 中调用 `spec.Use(...)`。Wire 经 `NewServerBootstrap` 构造服务器时先按名称安装自动插件，再按声明顺序安装当前应用的插件。见[插件契约与 option 示例](../plugin/README.md)。
 
 `Http()` 只声明业务 HTTP 路由、WebSocket 和业务选项，不是全部 HTTP 监听的总开关。
 业务 HTTP 即使未调用 `Http()` 也默认开启，只有 `server.http.disable: true` 关闭业务监听。

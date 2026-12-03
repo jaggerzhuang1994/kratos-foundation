@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/examples/routeplugin/gatewaypb"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/examples/routeplugin/testdata/routefixture"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/app"
@@ -18,11 +20,9 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/job"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin"
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin/testdata/routefixture"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
-	"google.golang.org/grpc"
 	testpb "google.golang.org/grpc/interop/grpc_testing"
 	"google.golang.org/protobuf/proto"
 )
@@ -40,17 +40,17 @@ func installRoutes(host plugin.Host) error {
 	for _, svc := range host.GRPCServices() {
 		name := string(svc.FullName())
 		result.Services = append(result.Services, name)
-		if proto.HasExtension(svc.Options(), routefixture.E_Audience) {
-			result.Audiences[name] = proto.GetExtension(svc.Options(), routefixture.E_Audience).(string)
+		if proto.HasExtension(svc.Options(), gatewaypb.E_Audience) {
+			result.Audiences[name] = proto.GetExtension(svc.Options(), gatewaypb.E_Audience).(string)
 		}
 	}
 	for _, endpoint := range host.Endpoints() {
 		if endpoint.GRPCMethod != nil {
 			result.Methods = append(result.Methods, string(endpoint.GRPCMethod.FullName()))
 		}
-		if md := endpoint.HTTPBinding; md != nil && proto.HasExtension(md.Options(), routefixture.E_RequiredScope) {
-			result.Scopes[endpoint.Path] = proto.GetExtension(md.Options(), routefixture.E_RequiredScope).(string)
-			result.Audiences[string(md.Parent().FullName())] = proto.GetExtension(md.Parent().Options(), routefixture.E_Audience).(string)
+		if md := endpoint.HTTPBinding; md != nil && proto.HasExtension(md.Options(), gatewaypb.E_RequiredScope) {
+			result.Scopes[endpoint.Path] = proto.GetExtension(md.Options(), gatewaypb.E_RequiredScope).(string)
+			result.Audiences[string(md.Parent().FullName())] = proto.GetExtension(md.Parent().Options(), gatewaypb.E_Audience).(string)
 		}
 	}
 	body, err := json.Marshal(result)
@@ -74,7 +74,7 @@ func TestPluginPublishesOnlyMountedMethodsOnManagementListener(t *testing.T) {
 		return nil
 	}, installRoutes).GRPC().Register(func(srv server.GRPCServer) error {
 		testpb.RegisterTestServiceServer(srv, testpb.UnimplementedTestServiceServer{})
-		srv.RegisterService(&grpc.ServiceDesc{ServiceName: "routefixture.Schema", HandlerType: (*any)(nil)}, struct{}{})
+		routefixture.RegisterSchemaServer(srv, routefixture.UnimplementedSchemaServer{})
 		return nil
 	})
 	spec.HTTP().Register(server.HandleMethod("/routefixture.Catalog/List", func(context.Context, *server.HTTPRequest) (any, error) { return nil, nil }))

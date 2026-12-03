@@ -434,7 +434,7 @@ flowchart TD
 
 ## 自定义管理 HTTP 路由
 
-需要根据实际注册的 HTTP / gRPC 端点生成管理响应时，可在业务 Boot 中用 `spec.Use(...)` 安装[服务器插件](../plugin/README.md)。插件在 `NewRuntime` 内同步读取端点，然后登记 handler。
+需要根据实际注册的 HTTP / gRPC 端点生成管理响应时，可空导入第三方插件的 `autoinstall` 包，或在 Boot 中使用 `spec.Use(...)`。插件在 `NewRuntime` 内同步读取当前实例的端点，然后登记 handler。见[插件契约](../plugin/README.md)。
 
 在业务 Boot 中可以向 `*bootstrap.Spec` 或 `*server.Spec` 登记标准库 `net/http.Handler`。例如调用方提供 `routesHandler`，用于返回本实例实际支持的路由清单。
 

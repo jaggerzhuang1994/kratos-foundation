@@ -32,7 +32,7 @@ func (h *pluginHost) HandleManagement(method, path string, handler http.Handler)
 }
 
 // installPlugins 在单次组装内收集贡献。失败时整个 Runtime 回滚，重试时从原始 Spec 重新开始。
-func (s *Spec) installPlugins(endpoints []registeredEndpoint, prefix string, index httpRouteIndex, grpcServices map[string]grpcServiceInfo) ([]managementRoute, error) {
+func (s *Spec) installPlugins(installers []plugin.Installer, endpoints []registeredEndpoint, prefix string, index httpRouteIndex, grpcServices map[string]grpcServiceInfo) ([]managementRoute, error) {
 	sortEndpoints(endpoints)
 	snapshot := pluginEndpoints(endpoints, prefix, index, grpcServices)
 	var services []protoreflect.ServiceDescriptor
@@ -40,7 +40,7 @@ func (s *Spec) installPlugins(endpoints []registeredEndpoint, prefix string, ind
 		services = append(services, grpcServices[name].descriptor)
 	}
 	routes := slices.Clone(s.management.routes)
-	for i, install := range s.plugins {
+	for i, install := range installers {
 		if install == nil {
 			return nil, fmt.Errorf("server plugin %d is nil", i+1)
 		}
