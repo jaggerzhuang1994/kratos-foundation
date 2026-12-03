@@ -102,6 +102,51 @@ func TestWebSocketServerHandlesConnectionMessagesAndReplies(t *testing.T) {
 	}
 }
 
+func TestWebSocketUpgradeNegotiation(t *testing.T) {
+	router := kratoshttp.NewServer()
+	hub := newWebSocketHub()
+	newWebSocketServer(newRuntimeTestLogger(t), router, hub).Handle(
+		"/ws", "/ws", testSocketHandler{}, 0, 0, 0, Upgrader{Subprotocols: []string{"v2", "v1"}},
+	)
+	srv := httptest.NewServer(router)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runtimeTestTimeout)
+		defer cancel()
+		if err := hub.stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("missing upgrade header", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Connection", "Upgrade")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if resp.StatusCode != http.StatusUpgradeRequired || resp.Header.Get("Upgrade") != "websocket" {
+			t.Errorf("status = %d, Upgrade = %q", resp.StatusCode, resp.Header.Get("Upgrade"))
+		}
+	})
+
+	t.Run("client subprotocol preference", func(t *testing.T) {
+		dialer := websocket.Dialer{Subprotocols: []string{"v1", "v2"}}
+		conn, _, err := dialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if got := conn.Subprotocol(); got != "v1" {
+			t.Errorf("Subprotocol() = %q, want v1", got)
+		}
+	})
+}
+
 func TestWebSocketHandshakeCanRejectBeforeUpgrade(t *testing.T) {
 	logger := newRuntimeTestLogger(t)
 	wantErr := errors.New("denied")

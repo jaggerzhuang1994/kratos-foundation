@@ -4,6 +4,15 @@
 
 ## 计划中
 
+### 修复
+
+- 升级 Gorilla WebSocket 至上游修复提交 `d67f41855da4`，客户端发送帧时使用 `crypto/rand` 生成掩码，修复 [GO-2026-6278](https://pkg.go.dev/vuln/GO-2026-6278)。
+
+### 升级风险
+
+- 当握手请求包含 `Connection: Upgrade`，但 `Upgrade` 缺少 `websocket` 时，默认响应由 HTTP 400 改为 426，并返回 `Upgrade: websocket`。按状态码统计握手失败的监控需要覆盖 426。
+- 显式配置 `server.Upgrader.Subprotocols` 且双方支持多个共同子协议时，协商从服务端优先改为客户端优先。若两端的偏好顺序不同，升级后可能选中不同的子协议。
+
 ### 新增
 
 - `spec.Management().Handle(method, path, handler)` 支持业务在独立 HTTP 管理端口声明路由，使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。详细用法见 [管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
