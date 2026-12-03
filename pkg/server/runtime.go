@@ -115,7 +115,7 @@ func NewRuntime(
 		business = httpServer.HTTPServer
 	}
 	var monitoringEndpoints []registeredEndpoint
-	management, monitoringEndpoints, err = configureMonitoring(config, business, health, metricsProvider)
+	management, monitoringEndpoints, err = configureMonitoring(config, business, health, metricsProvider, spec.management.routes)
 	if err != nil {
 		return fail(err)
 	}

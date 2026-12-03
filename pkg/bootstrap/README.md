@@ -31,6 +31,8 @@ func Boot(_ bootstrap.InfrastructureBootstrap, spec *bootstrap.Spec, task *jobim
 ```
 
 以上业务类型由消费项目定义。队列使用 [queue.NewQueue](../queue/typed.md) 构造投递对象，再调用 q.Worker 绑定业务处理方法；通过 `spec.RegisterRuntime(worker)` 登记。Kafka 使用 `kafka.NewConsumerRuntime`，通过 `spec.RegisterKafkaConsumer(consumer)` 登记。登记立即写入共享 app.Spec，不负责构造或释放资源；cleanup 归原 provider，Start/Stop 由 App 管理。
+
+在业务 Boot 中调用 `spec.Management().Handle(method, path, handler)` 可以向独立管理监听登记 HTTP 路由。监听和匹配规则见[管理 HTTP 路由](../server/README.md#自定义管理-http-路由)。
 `Http()` 只声明业务 HTTP 路由、WebSocket 和业务选项，不是全部 HTTP 监听的总开关。
 业务 HTTP 即使未调用 `Http()` 也默认开启，只有 `server.http.disable: true` 关闭业务监听。
 gRPC 仅在 `Grpc().Register(...)` 注册了至少一个非 nil 回调时默认开启；单独获取 Builder、配置中间件或 Option 不会开启。

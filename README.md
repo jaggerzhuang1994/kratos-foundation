@@ -185,6 +185,7 @@ return errors.New(http.StatusConflict, "ORDER_PAID", "order already paid").WithC
 ## 部署与监控
 
 - 健康检查：`/healthz` 表示进程存活，`/readyz` 表示应用已启动完成、依赖检查通过且未在停机；gRPC 健康检查空服务名对应就绪，`liveness` 对应存活。可通过 `server.http.health.addr` 独立管理端口。
+- 业务可通过 `spec.Management().Handle(...)` 向独立管理监听添加 HTTP 路由，例如只供网关读取的路由清单。见[管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
 - 平滑停机：收到 SIGTERM 后先撤销就绪，等待 `server.stop_delay` 让流量摘除，再在 `app.stop_timeout` 预算内停止各运行时。Kubernetes 的 `terminationGracePeriodSeconds` 应大于 `stop_timeout`。
 - 监控：[observability](observability/README.md) 提供 Grafana 面板、Prometheus 告警与 recording rules 及接入说明。
 - TLS/mTLS 由网关或 Service Mesh 终止，框架监听默认明文，只能部署在受信任网络。

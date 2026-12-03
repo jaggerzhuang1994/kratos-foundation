@@ -189,7 +189,7 @@ func TestHTTPHealthPrecedesBusinessFiltersAndPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := configureMonitoring(config, srv.HTTPServer, health, testMetricsProvider{registry: prometheus.NewRegistry()}); err != nil {
+	if _, _, err := configureMonitoring(config, srv.HTTPServer, health, testMetricsProvider{registry: prometheus.NewRegistry()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -203,7 +203,7 @@ func TestHTTPHealthPrecedesBusinessFiltersAndPrefix(t *testing.T) {
 		}
 	}
 	health.config.LivenessPath = config.GetHttp().GetMetrics().GetPath()
-	if _, _, err := configureMonitoring(config, srv.HTTPServer, health, testMetricsProvider{registry: prometheus.NewRegistry()}); err == nil {
+	if _, _, err := configureMonitoring(config, srv.HTTPServer, health, testMetricsProvider{registry: prometheus.NewRegistry()}, nil); err == nil {
 		t.Fatal("metrics conflict accepted")
 	}
 }

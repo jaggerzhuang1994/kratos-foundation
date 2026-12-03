@@ -61,6 +61,8 @@ type Spec struct {
 	http httpSpec
 	// grpc 构造期收集的 gRPC 注册信息。
 	grpc grpcSpec
+	// management 只挂载到独立管理监听的应用路由。
+	management ManagementBuilder
 	// health 构造期收集的就绪检查。
 	health HealthBuilder
 }

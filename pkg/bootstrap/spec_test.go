@@ -19,7 +19,7 @@ func TestUnifiedSpecSharesHooksAndFreeze(t *testing.T) {
 	application := spec.application
 	// Http/Grpc 是 HTTP/GRPC 的兼容别名。
 	if spec.HTTP() != spec.servers.HTTP() || spec.GRPC() != spec.servers.GRPC() || spec.Http() != spec.HTTP() || spec.Grpc() != spec.GRPC() ||
-		spec.Health() != spec.servers.Health() || spec.Job() != spec.jobs {
+		spec.Management() != spec.servers.Management() || spec.Health() != spec.servers.Health() || spec.Job() != spec.jobs {
 		t.Fatal("bootstrap did not retain the injected domain Specs")
 	}
 	if got := spec.AddContext(func(ctx context.Context) context.Context { return ctx }).

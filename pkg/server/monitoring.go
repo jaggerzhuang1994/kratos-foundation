@@ -18,7 +18,7 @@ import (
 
 // configureMonitoring 在构造期按地址归并监听，只创建 Server，不打开 socket。
 // 运行时由 Bootstrap/App 统一启停；独立端口不继承业务路由、鉴权、TLS 或 Filter。
-func configureMonitoring(config componentConfig, business HTTPServer, health *healthState, provider metrics.Provider) ([]*httpRuntime, []registeredEndpoint, error) {
+func configureMonitoring(config componentConfig, business HTTPServer, health *healthState, provider metrics.Provider, routes []managementRoute) ([]*httpRuntime, []registeredEndpoint, error) {
 	conf := config.GetHttp()
 	mainAddr := conf.GetAddr()
 	if business != nil && (conf.GetNetwork() == "tcp" || conf.GetNetwork() == "tcp4" || conf.GetNetwork() == "tcp6" || conf.GetNetwork() == "") {
@@ -47,8 +47,11 @@ func configureMonitoring(config componentConfig, business HTTPServer, health *he
 	}
 	metricsConf := conf.GetMetrics()
 	metricsAddr, metricsEnabled, err := destination(metricsConf.GetAddr())
-	if err != nil && !metricsConf.GetDisable() {
+	if err != nil && (!metricsConf.GetDisable() || len(routes) > 0) {
 		return nil, nil, fmt.Errorf("metrics addr: %w", err)
+	}
+	if len(routes) > 0 && metricsAddr == "" {
+		return nil, nil, errors.New("management routes require a dedicated server.http.metrics.addr distinct from the business HTTP listener")
 	}
 	metricsEnabled = metricsEnabled && !metricsConf.GetDisable()
 	healthAddr, healthEnabled, err := destination(health.config.Addr)
@@ -133,6 +136,15 @@ func configureMonitoring(config componentConfig, business HTTPServer, health *he
 				endpoints = append(endpoints, registeredEndpoint{transport: "http", service: "health", method: method, path: path, listener: monitoringListener(healthAddr)})
 			}
 		}
+	}
+	if len(routes) > 0 {
+		srv := target(metricsAddr)
+		handler, registered, err := buildManagementHandler(routes, metricsAddr, endpoints, srv.Handler)
+		if err != nil {
+			return nil, nil, err
+		}
+		srv.Handler = handler
+		endpoints = append(endpoints, registered...)
 	}
 	return extras, endpoints, nil
 }

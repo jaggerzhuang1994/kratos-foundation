@@ -54,7 +54,7 @@ func TestMonitoringListenerPlacementAndRouteIsolation(t *testing.T) {
 			}
 			health := configuredHealth(config, NewSpec())
 			health.applicationReady = func() bool { return true }
-			extras, _, err := configureMonitoring(config, business, health, testMetricsProvider{registry: prometheus.NewRegistry()})
+			extras, _, err := configureMonitoring(config, business, health, testMetricsProvider{registry: prometheus.NewRegistry()}, nil)
 			if err != nil || len(extras) != tt.extras {
 				t.Fatalf("extras=%d err=%v", len(extras), err)
 			}
@@ -98,11 +98,11 @@ func TestMonitoringRejectsInvalidAddressesAndSharedPaths(t *testing.T) {
 	health.config.LivenessPath = "/metrics"
 	business := kratoshttp.NewServer()
 	provider := testMetricsProvider{registry: prometheus.NewRegistry()}
-	if _, _, err := configureMonitoring(config, business, health, provider); err == nil {
+	if _, _, err := configureMonitoring(config, business, health, provider, nil); err == nil {
 		t.Fatal("shared path accepted")
 	}
 	health.config.Addr = "127.0.0.1:9001"
-	if _, _, err := configureMonitoring(config, business, health, provider); err != nil {
+	if _, _, err := configureMonitoring(config, business, health, provider, nil); err != nil {
 		t.Fatalf("different listeners may use same path: %v", err)
 	}
 	for _, kind := range []string{"metrics", "health"} {
@@ -113,12 +113,12 @@ func TestMonitoringRejectsInvalidAddressesAndSharedPaths(t *testing.T) {
 		} else {
 			health.config.Addr = "invalid"
 		}
-		if _, _, err := configureMonitoring(config, business, health, provider); err == nil {
+		if _, _, err := configureMonitoring(config, business, health, provider, nil); err == nil {
 			t.Fatalf("invalid %s address accepted", kind)
 		}
 	}
 	config.Http.Metrics.Path = proto.String("bad")
-	if _, _, err := configureMonitoring(config, business, configuredHealth(config, NewSpec()), provider); err == nil {
+	if _, _, err := configureMonitoring(config, business, configuredHealth(config, NewSpec()), provider, nil); err == nil {
 		t.Fatal("invalid metrics path accepted")
 	}
 }
@@ -128,7 +128,11 @@ func TestManagementHTTPRunsAndStopsExemptFromRegistration(t *testing.T) {
 	config.Http.Disable, config.Grpc.Disable = proto.Bool(true), proto.Bool(true)
 	config.Http.Metrics.Addr = proto.String("127.0.0.1:0")
 	config.Http.Health.Addr = proto.String("127.0.0.1:0")
-	runtime, cleanup, err := NewRuntime(testconfig.New(t, "server", config), newRuntimeTestLogger(t), testMetricsProvider{registry: prometheus.NewRegistry()}, runtimeTestTracingProvider{provider: tracenoop.NewTracerProvider()}, NewSpec())
+	spec := NewSpec()
+	spec.Management().Handle(http.MethodGet, "/management/routes", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	runtime, cleanup, err := NewRuntime(testconfig.New(t, "server", config), newRuntimeTestLogger(t), testMetricsProvider{registry: prometheus.NewRegistry()}, runtimeTestTracingProvider{provider: tracenoop.NewTracerProvider()}, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +168,7 @@ func TestManagementHTTPRunsAndStopsExemptFromRegistration(t *testing.T) {
 	}()
 	client := &http.Client{Timeout: time.Second}
 	defer client.CloseIdleConnections()
-	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/management/routes"} {
 		response, err := client.Get(endpoint.String() + path)
 		if err != nil {
 			t.Fatal(err)
@@ -190,7 +194,7 @@ func TestManagementBindFailureIsReturned(t *testing.T) {
 	}()
 	config := proto.CloneOf(defaultConfig)
 	config.Http.Metrics.Addr = proto.String(occupied.Addr().String())
-	extras, _, err := configureMonitoring(config, nil, configuredHealth(config, NewSpec()), testMetricsProvider{registry: prometheus.NewRegistry()})
+	extras, _, err := configureMonitoring(config, nil, configuredHealth(config, NewSpec()), testMetricsProvider{registry: prometheus.NewRegistry()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +218,7 @@ func TestMonitoringPprofRequiresDedicatedListener(t *testing.T) {
 	}
 	configure := func(config componentConfig) ([]*httpRuntime, []registeredEndpoint, error) {
 		health := configuredHealth(config, NewSpec())
-		return configureMonitoring(config, business, health, testMetricsProvider{registry: prometheus.NewRegistry()})
+		return configureMonitoring(config, business, health, testMetricsProvider{registry: prometheus.NewRegistry()}, nil)
 	}
 	get := func(handler http.Handler, path string) int {
 		recorder := httptest.NewRecorder()

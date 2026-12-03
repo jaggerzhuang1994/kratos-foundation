@@ -4,6 +4,10 @@
 
 ## 计划中
 
+### 新增
+
+- `spec.Management().Handle(method, path, handler)` 支持业务在独立 HTTP 管理端口声明路由，使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。详细用法见 [管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

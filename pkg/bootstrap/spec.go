@@ -55,6 +55,11 @@ func (s *Spec) GRPC() server.GRPCBuilder {
 	return s.server.GRPC()
 }
 
+// Management 返回独立管理 HTTP 监听的路由声明。
+func (s *Spec) Management() *server.ManagementBuilder {
+	return s.server.Management()
+}
+
 // Http 是 HTTP 的兼容别名，与 server.Spec 的命名不一致，新代码使用 HTTP。
 func (s *Spec) Http() server.HTTPBuilder { return s.HTTP() }
 
