@@ -91,6 +91,7 @@ proto: install-protoc $(TOOLS_DIR)/protoc-gen-go $(TOOLS_DIR)/protoc-gen-validat
 	find ./proto -type f \( -name '*.pb.go' -o -name '*.pb.validate.go' \) -delete; \
 	"$(PROTOC)" --proto_path=./third_party \
 		--go_out=. --go_opt=module=github.com/jaggerzhuang1994/kratos-foundation/v2 third_party/pubg/jsonschema.proto; \
+	"$(PROTOC)" -I pkg/plugin/testdata -I third_party --go_out=paths=source_relative:pkg/plugin/testdata routefixture/contract.proto; \
 	"$(PROTOC)" --proto_path=./proto --proto_path=./third_party \
 		--go_out=paths=source_relative:$(PROTO_OUT) \
 		--kratos-foundation-errors-v2_out=paths=source_relative:$(PROTO_OUT) \

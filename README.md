@@ -12,6 +12,7 @@
 
 | 领域 | 包 | 提供的能力 |
 | --- | --- | --- |
+| 第三方插件 | [`plugin`](pkg/plugin/README.md) | 业务 Boot 用 `spec.Use` 安装，插件可读取已注册端点和 proto options，并添加管理 HTTP 路由 |
 | 应用 | [`app`](pkg/app/README.md)、[`bootstrap`](pkg/bootstrap/README.md) | 统一启动/停止、信号与停机预算、启动失败回滚、Runtime panic 防护、服务注册；`BaseProviderSet` 一次装配全部基础组件 |
 | 配置 | [`config`](pkg/config/README.md)、[`contrib/config`](contrib/config) | 文件 / Consul / 文本源合并、环境变量模板、强类型解码、按 key 订阅热更新 |
 | 日志 | [`log`](pkg/log/README.md) | 结构化日志、模块级别策略、文件轮转、请求级 debug、caller 定位；生产环境默认脱敏诊断字段 |

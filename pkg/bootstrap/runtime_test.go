@@ -24,6 +24,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/kafka"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
@@ -66,13 +67,16 @@ func serverTestDependencies(t *testing.T, manager foundationconfig.Manager) (log
 
 func TestServerBootstrapPropagatesRegistrationFailure(t *testing.T) {
 	failure := errors.New("endpoint rejected")
-	for _, protocol := range []string{"http", "grpc"} {
-		t.Run(protocol, func(t *testing.T) {
+	for _, source := range []string{"http", "grpc", "plugin"} {
+		t.Run(source, func(t *testing.T) {
 			spec := newTestSpec()
-			if protocol == "http" {
+			switch source {
+			case "http":
 				spec.Http().Register(func(server.HTTPServer) error { return failure })
-			} else {
+			case "grpc":
 				spec.Grpc().Register(func(server.GRPCServer) error { return failure })
+			case "plugin":
+				spec.Use(func(plugin.Host) error { return failure })
 			}
 			logger, metrics, tracing := serverTestDependencies(t, testconfig.Empty(t))
 			_, cleanup, err := bootstrap.NewServerBootstrap(spec.application, spec.servers, testconfig.Empty(t), logger, metrics, tracing, bootstrap.Bootstrap{})

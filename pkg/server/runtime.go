@@ -114,30 +114,41 @@ func NewRuntime(
 	if httpServer != nil {
 		business = httpServer.HTTPServer
 	}
-	var monitoringEndpoints []registeredEndpoint
-	management, monitoringEndpoints, err = configureMonitoring(config, business, health, metricsProvider, spec.management.routes)
-	if err != nil {
-		return fail(err)
-	}
 	var httpNames, grpcNames serviceNames
 	var routeNames map[httpRoute]string
-	var grpcServiceNames map[string]string
+	var index httpRouteIndex
+	var grpcServices map[string]grpcServiceInfo
 	if business != nil {
-		httpNames, routeNames, err = collectHTTPServiceNames(business, config.GetHttp().GetPathPrefix(), len(spec.http.registrations) > 0, newHTTPRouteIndex(protoregistry.GlobalFiles))
+		index = newHTTPRouteIndex(protoregistry.GlobalFiles)
+		httpNames, routeNames, err = collectHTTPServiceNames(business, config.GetHttp().GetPathPrefix(), len(spec.http.registrations) > 0, index)
 		if err != nil {
 			return fail(err)
 		}
 	}
 	if grpcServer != nil {
-		grpcNames, grpcServiceNames = collectGRPCServiceNames(grpcServer, protoregistry.GlobalFiles)
+		grpcNames, grpcServices = collectGRPCServiceNames(grpcServer, protoregistry.GlobalFiles)
+	}
+	endpoints, err := collectBusinessEndpoints(business, grpcServer, routeNames, grpcServices)
+	if err != nil {
+		return fail(err)
+	}
+	routes := spec.management.routes
+	if len(spec.plugins) > 0 {
+		routes, err = spec.installPlugins(endpoints, config.GetHttp().GetPathPrefix(), index, grpcServices)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	var monitoringEndpoints []registeredEndpoint
+	management, monitoringEndpoints, err = configureMonitoring(config, business, health, metricsProvider, routes)
+	if err != nil {
+		return fail(err)
 	}
 	// 按 proto 挂载的 WebSocket 方法所属服务同时注册到 gRPC 时，gRPC 上会暴露一个未实现的流式方法。
 	for _, operation := range websocketGRPCConflicts(spec, grpcServer) {
 		logger.With("event", "server.websocket.grpc_conflict", "operation", operation).Warn("websocket method also exposed on grpc")
 	}
-	if err := logRegisteredEndpoints(logger, business, grpcServer, monitoringEndpoints, routeNames, grpcServiceNames); err != nil {
-		return fail(err)
-	}
+	logRegisteredEndpoints(logger, append(monitoringEndpoints, endpoints...))
 	// 记录配置的监听地址而非实际绑定端口；:0 等动态端口以 SDK 启动时的 listening 日志为准。
 	httpAddress, grpcAddress := "disabled", "disabled"
 	if httpServer != nil {
@@ -183,9 +194,9 @@ type registeredEndpoint struct {
 	serviceName string
 }
 
-// logRegisteredEndpoints 在服务启动前输出最终路由表及每个入口归属的服务名，便于核对实际暴露的入口。
-func logRegisteredEndpoints(logger log.Logger, httpServer HTTPServer, grpcServer GRPCServer, extra []registeredEndpoint, routeNames map[httpRoute]string, grpcServiceNames map[string]string) error {
-	endpoints := append([]registeredEndpoint(nil), extra...)
+// collectBusinessEndpoints 从运行时枚举业务监听已经登记的路由，供插件与日志共用。
+func collectBusinessEndpoints(httpServer HTTPServer, grpcServer GRPCServer, routeNames map[httpRoute]string, grpcServices map[string]grpcServiceInfo) ([]registeredEndpoint, error) {
+	var endpoints []registeredEndpoint
 	if httpServer != nil {
 		if err := httpServer.WalkRoute(func(routeInfo http.RouteInfo) error {
 			endpoints = append(endpoints, registeredEndpoint{
@@ -197,7 +208,7 @@ func logRegisteredEndpoints(logger log.Logger, httpServer HTTPServer, grpcServer
 			})
 			return nil
 		}); err != nil {
-			return fmt.Errorf("walk HTTP endpoints: %w", err)
+			return nil, fmt.Errorf("walk HTTP endpoints: %w", err)
 		}
 	}
 	if grpcServer != nil {
@@ -209,12 +220,16 @@ func logRegisteredEndpoints(logger log.Logger, httpServer HTTPServer, grpcServer
 					method:      method.Name,
 					path:        "/" + service + "/" + method.Name,
 					listener:    "business",
-					serviceName: grpcServiceNames[service],
+					serviceName: grpcServices[service].name,
 				})
 			}
 		}
 	}
-	sort.Slice(endpoints, func(i, j int) bool {
+	return endpoints, nil
+}
+
+func sortEndpoints(endpoints []registeredEndpoint) {
+	sort.SliceStable(endpoints, func(i, j int) bool {
 		if endpoints[i].transport != endpoints[j].transport {
 			return endpoints[i].transport == "http"
 		}
@@ -223,6 +238,11 @@ func logRegisteredEndpoints(logger log.Logger, httpServer HTTPServer, grpcServer
 		}
 		return endpoints[i].method < endpoints[j].method
 	})
+}
+
+// logRegisteredEndpoints 在服务启动前输出最终路由表及每个入口归属的服务名。
+func logRegisteredEndpoints(logger log.Logger, endpoints []registeredEndpoint) {
+	sortEndpoints(endpoints)
 	for _, endpoint := range endpoints {
 		logger.With(
 			"event", "server.endpoint.registered",
@@ -234,7 +254,6 @@ func logRegisteredEndpoints(logger log.Logger, httpServer HTTPServer, grpcServer
 			"listener", endpoint.listener,
 		).Debug("endpoint registered")
 	}
-	return nil
 }
 
 // StopDelay 返回构造时已经校验的停机等待时间，供调用方了解服务器停机策略。

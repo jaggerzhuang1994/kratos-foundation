@@ -61,11 +61,15 @@ func (c *nameCollector) result() serviceNames {
 	return serviceNames{names: names, unmapped: unmapped, err: errors.Join(c.errs...)}
 }
 
-// collectGRPCServiceNames 按已注册的 gRPC 服务推导服务名，跳过健康检查、反射等框架服务；
-// 返回值的第二项是 gRPC 服务全名到服务名的映射，用于路由日志。
-func collectGRPCServiceNames(srv GRPCServer, files *protoregistry.Files) (serviceNames, map[string]string) {
+type grpcServiceInfo struct {
+	name       string
+	descriptor protoreflect.ServiceDescriptor
+}
+
+// collectGRPCServiceNames 按已注册的 gRPC 服务推导发现名，并保留框架服务以外的已知描述符。
+func collectGRPCServiceNames(srv GRPCServer, files *protoregistry.Files) (serviceNames, map[string]grpcServiceInfo) {
 	var collector nameCollector
-	byService := make(map[string]string)
+	byService := make(map[string]grpcServiceInfo)
 	for service := range srv.GetServiceInfo() {
 		fullName := protoreflect.FullName(service)
 		if servicename.IsFramework(fullName) {
@@ -78,12 +82,12 @@ func collectGRPCServiceNames(srv GRPCServer, files *protoregistry.Files) (servic
 			continue
 		}
 		name, err := servicename.Of(serviceDescriptor)
+		byService[service] = grpcServiceInfo{name: name, descriptor: serviceDescriptor}
 		if err != nil {
 			collector.errs = append(collector.errs, err)
 			continue
 		}
 		collector.add(name)
-		byService[service] = name
 	}
 	return collector.result(), byService
 }
@@ -161,21 +165,35 @@ func stripPathPrefix(routePath, prefix string) string {
 }
 
 // httpRouteIndex 是 proto 中所有 HTTP 规则到声明它的服务的索引，键与 Kratos 注册到 mux 的路由一致。
-type httpRouteIndex map[httpRoute][]protoreflect.ServiceDescriptor
+type httpRouteIndex map[httpRoute]httpBinding
+
+type httpBinding struct {
+	services []protoreflect.ServiceDescriptor
+	// method 只在该绑定唯一对应一个方法时保留，即使冲突的方法属于同一个服务。
+	method protoreflect.MethodDescriptor
+}
 
 // newHTTPRouteIndex 按 protoc-gen-go-http 的生成规则建立索引：google.api.http 及其 additional_bindings，
 // 以及未声明规则的非流式方法的默认路由 POST /<package.Service>/<Method>。流式方法也收录其声明的规则，
 // 便于按 proto 声明挂载的 WebSocket 等路由映射到服务名。
 func newHTTPRouteIndex(files *protoregistry.Files) httpRouteIndex {
 	index := make(httpRouteIndex)
-	add := func(method, routePath string, service protoreflect.ServiceDescriptor) {
+	add := func(method, routePath string, service protoreflect.ServiceDescriptor, rpc protoreflect.MethodDescriptor) {
 		key := httpRoute{method: method, path: path.Join("/", kratosRoutePath(routePath))}
-		for _, existing := range index[key] {
+		binding := index[key]
+		if len(binding.services) == 0 {
+			binding.method = rpc
+		} else if binding.method != nil && binding.method.FullName() != rpc.FullName() {
+			binding.method = nil
+		}
+		for _, existing := range binding.services {
 			if existing.FullName() == service.FullName() {
+				index[key] = binding
 				return
 			}
 		}
-		index[key] = append(index[key], service)
+		binding.services = append(binding.services, service)
+		index[key] = binding
 	}
 	files.RangeFiles(func(file protoreflect.FileDescriptor) bool {
 		services := file.Services()
@@ -189,7 +207,7 @@ func newHTTPRouteIndex(files *protoregistry.Files) httpRouteIndex {
 				rule, _ := proto.GetExtension(method.Options(), annotations.E_Http).(*annotations.HttpRule)
 				if rule == nil {
 					if !streaming {
-						add(nethttp.MethodPost, defaultPath, service)
+						add(nethttp.MethodPost, defaultPath, service, method)
 					}
 					continue
 				}
@@ -198,7 +216,7 @@ func newHTTPRouteIndex(files *protoregistry.Files) httpRouteIndex {
 					if routePath == "" {
 						routePath = defaultPath
 					}
-					add(verb, routePath, service)
+					add(verb, routePath, service, method)
 				}
 			}
 		}
@@ -208,7 +226,7 @@ func newHTTPRouteIndex(files *protoregistry.Files) httpRouteIndex {
 }
 
 func (i httpRouteIndex) lookup(method, routePath string) []protoreflect.ServiceDescriptor {
-	return i[httpRoute{method: method, path: routePath}]
+	return i[httpRoute{method: method, path: routePath}].services
 }
 
 // httpRulePattern 与 protoc-gen-go-http 的 buildHTTPRule 一致：未声明方法时使用 POST。
