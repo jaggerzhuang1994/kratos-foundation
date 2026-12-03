@@ -167,7 +167,7 @@ flowchart TD
 
 `JobBootstrap` 的适配只转换 Manager 返回的独立 `job.ErrCompleted`，任务失败保持原样。Job 包不依赖 App 的错误契约。Queue 的 `Worker[T]` 隐式满足 `app.Runtime`；应用入口通过 `q.Worker` 绑定业务方法，再调用 `spec.RegisterRuntime(worker)`。`Queue[T]` 只负责投递。
 
-`NewJobBootstrap` 构造 Manager 时，全部任务和配置校验成功后就输出 `INFO job.registered`，随后才登记 Runtime；业务 Spec 的登记调用只收集声明。Job Runtime 等待应用 Ready 后调用 Manager.Start，构造日志不会在此重复输出。含 Cron 的 Manager 在调度器启动并将首批规则提交到底层调度器后输出 `INFO job.cron.started`；该事件不保证所有首次触发时间已经计算完成，不代表任务执行成功或 Once/Daemon 业务初始化完成，详见 [Job 日志与生命周期](../job/README.md#配置热更新与生命周期)。
+`NewJobBootstrap` 构造 Manager 时，本进程注册的任务和对应配置校验成功后就输出 `INFO job.registered`，随后才登记 Runtime；业务 Spec 的登记调用只收集声明。Job Runtime 等待应用 Ready 后调用 Manager.Start，构造日志不会在此重复输出。含 Cron 的 Manager 在调度器启动并将首批规则提交到底层调度器后输出 `INFO job.cron.started`；该事件不保证所有首次触发时间已经计算完成，不代表任务执行成功或 Once/Daemon 业务初始化完成，详见 [Job 日志与生命周期](../job/README.md#配置热更新与生命周期)。
 
 ```mermaid
 flowchart TD

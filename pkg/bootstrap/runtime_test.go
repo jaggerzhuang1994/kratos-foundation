@@ -150,6 +150,9 @@ func (m *serverSubscriptionTracker) Subscribe(key string, target any, observer f
 }
 
 func TestJobBootstrapSelection(t *testing.T) {
+	cfg := testconfig.New(t, "job", &config_pb.Job{Cron: map[string]*config_pb.CronJob{
+		"handle_expired_subscription": {Schedule: proto.String("@hourly")},
+	}})
 	for _, selection := range []string{"empty", "daemon", "invalid", "frozen"} {
 		t.Run(selection, func(t *testing.T) {
 			spec := newTestSpec()
@@ -161,17 +164,17 @@ func TestJobBootstrapSelection(t *testing.T) {
 			case "invalid":
 				spec.Job().RegisterCron("invalid", "not a schedule", job.TaskFunc(func(context.Context) error { return nil }))
 			}
-			if selection == "frozen" {
+			if selection == "frozen" || selection == "empty" {
 				_, _ = app.NewApp(context.Background(), spec.application, nil, nil, nil)
 			}
 			logger, tracer, meter := newTestObservability(t)
 			if selection == "frozen" {
 				assertBootstrapPanic(t, app.ErrSpecFrozen, func() {
-					_, _ = bootstrap.NewJobBootstrap(spec.application, spec.jobs, nil, logger, meter, tracer, bootstrap.Bootstrap{})
+					_, _ = bootstrap.NewJobBootstrap(spec.application, spec.jobs, cfg, logger, meter, tracer, bootstrap.Bootstrap{})
 				})
 				return
 			}
-			_, err := bootstrap.NewJobBootstrap(spec.application, spec.jobs, nil, logger, meter, tracer, bootstrap.Bootstrap{})
+			_, err := bootstrap.NewJobBootstrap(spec.application, spec.jobs, cfg, logger, meter, tracer, bootstrap.Bootstrap{})
 			if (err != nil) != (selection == "invalid") {
 				t.Fatal(err)
 			}

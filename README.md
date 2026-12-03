@@ -153,7 +153,7 @@ spec.Job().RegisterCron("cleanup", "@every 1m", job.TaskFunc(func(ctx context.Co
 }))
 ```
 
-调度表达式、启停和并发策略可通过 `job.cron.<name>` 热更新，见 [pkg/job](pkg/job/README.md)。
+API 与 worker 可共用配置。每个进程只对已注册的 Cron 应用 `job.cron.<name>`，支持热更新调度表达式、启停和并发策略，见 [pkg/job](pkg/job/README.md)。
 
 ### 消息与队列
 

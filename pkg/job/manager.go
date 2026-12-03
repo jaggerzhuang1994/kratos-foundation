@@ -3,13 +3,13 @@ package job
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/config"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	foundationtracing "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
 
 // Manager 持有 Spec 中任务启动的全部 goroutine，并统一处理停止和等待。
@@ -75,7 +75,7 @@ type jobRegistration struct {
 }
 
 // NewManager 把任务定义解析为一个运行时，调度器和观测中间件不会作为独立生命周期暴露。
-// configManager 为 nil 时只使用注册和 Task 声明；否则读取 job.cron，并在 Start/Stop 管理订阅。
+// 只有注册 Cron 且提供 configManager 时才读取共享配置，并在 Start/Stop 管理订阅。
 // 构造成功后记录任务登记摘要，不启动任务；Start 不会重复记录该摘要。
 func NewManager(
 	logger foundationlog.Logger,
@@ -88,9 +88,9 @@ func NewManager(
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	var initial config_pb.Job
-	if configManager != nil {
-		if err := configManager.Load("job", &initial, &config_pb.Job{}); err != nil {
+	var initial jobConfig
+	if configManager != nil && slices.ContainsFunc(spec.definitions, func(d definition) bool { return d.kind == kindCron }) {
+		if err := configManager.Load("job", &initial, &jobConfig{}); err != nil {
 			return nil, fmt.Errorf("load job config: %w", err)
 		}
 	}
@@ -142,7 +142,7 @@ func newManager(
 	options managerOptions,
 	cron cronScheduler,
 	parser scheduleParserContract,
-	configuration *config_pb.Job,
+	configuration *jobConfig,
 	admissionMetrics jobAdmissionMetrics,
 ) (*Manager, error) {
 	if options.ErrorHandler == nil {
@@ -166,11 +166,7 @@ func newManager(
 		switch definition.kind {
 		case kindCron:
 			base := taskCronConfig(definition)
-			var override *config_pb.CronJob
-			if configuration != nil {
-				override = configuration.Cron[definition.name]
-			}
-			resolved, err := resolveCronConfig(base, override)
+			resolved, err := configuration.resolve(definition.name, base)
 			if err != nil {
 				return nil, fmt.Errorf("cron job %q: %w", definition.name, err)
 			}
@@ -206,9 +202,6 @@ func newManager(
 			)
 			registrations = append(registrations, jobRegistration{name: definition.name, kind: "daemon", schedule: "daemon", caller: definition.caller, enabled: true})
 		}
-	}
-	if err := manager.validateConfigNames(configuration); err != nil {
-		return nil, err
 	}
 	// 全部任务编译成功后才记录登记摘要，避免失败构造留下部分成功登记日志。
 	logRegistrations(log, registrations)

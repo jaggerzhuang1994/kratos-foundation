@@ -1,47 +1,27 @@
 package job
 
-import (
-	"fmt"
-
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
-)
-
-func (m *Manager) validateConfigNames(config *config_pb.Job) error {
-	if config == nil {
-		return nil
-	}
-	names := make(map[string]bool, len(m.cronJobs))
-	for i := range m.cronJobs {
-		names[m.cronJobs[i].name] = true
-	}
-	for name := range config.Cron {
-		if !names[name] {
-			return fmt.Errorf("job config references unregistered cron task %q", name)
-		}
-	}
-	return nil
-}
+import "fmt"
 
 // subscribeConfig 由 Start 建立订阅，Stop 取消；无构造期资源或额外 cleanup。
 func (m *Manager) subscribeConfig() error {
 	if m.config == nil || len(m.cronJobs) == 0 {
 		return nil
 	}
-	var current config_pb.Job
-	if err := m.config.Load("job", &current, &config_pb.Job{}); err != nil {
+	var current jobConfig
+	if err := m.config.Load("job", &current, &jobConfig{}); err != nil {
 		return fmt.Errorf("load job config: %w", err)
 	}
 	if err := m.applyConfig(&current); err != nil {
 		return err
 	}
-	cancel, err := m.config.Subscribe("job", &config_pb.Job{}, func(_ string, value any, err error) {
+	cancel, err := m.config.Subscribe("job", &jobConfig{}, func(_ string, value any, err error) {
 		if err == nil {
-			err = m.applyConfig(value.(*config_pb.Job))
+			err = m.applyConfig(value.(*jobConfig))
 		}
 		if err != nil {
 			m.log.With("event", "job.config.rejected", "error", err).Warn("job config rejected; keeping previous")
 		}
-	}, &config_pb.Job{})
+	}, &jobConfig{})
 	if err != nil {
 		return fmt.Errorf("subscribe job config: %w", err)
 	}
@@ -57,21 +37,14 @@ func (m *Manager) subscribeConfig() error {
 	return nil
 }
 
-// applyConfig 先完整解析，再在生命周期锁内发布规则；任一任务无效都不改变旧快照。
+// applyConfig 先完整解析本进程注册的 Cron，再在生命周期锁内发布规则。
 // 热更新只替换未来调度。运行计数与已排队调用属于 gate，不随配置替换。
-func (m *Manager) applyConfig(config *config_pb.Job) error {
-	if err := m.validateConfigNames(config); err != nil {
-		return err
-	}
+func (m *Manager) applyConfig(config *jobConfig) error {
 	resolved := make([]cronConfig, len(m.cronJobs))
 	plans := make([]scheduleSpec, len(m.cronJobs))
 	for i := range m.cronJobs {
 		name, base := m.cronJobs[i].name, m.cronJobs[i].base
-		var override *config_pb.CronJob
-		if config != nil {
-			override = config.Cron[name]
-		}
-		next, err := resolveCronConfig(base, override)
+		next, err := config.resolve(name, base)
 		if err != nil {
 			return fmt.Errorf("cron job %q: %w", name, err)
 		}

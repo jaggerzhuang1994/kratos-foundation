@@ -234,7 +234,10 @@ func TestNewManagerRunsOneShotThroughConfiguredObservability(t *testing.T) {
 		spec,
 		observability.tracingProvider,
 		observability.metricsProvider,
-		nil,
+		&failingJobConfig{
+			loadErr:      errors.New("once-only process loaded cron configuration"),
+			subscribeErr: errors.New("once-only process subscribed to cron configuration"),
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +288,9 @@ func TestNewManagerLogsRegistrationsAfterSuccessfulConstruction(t *testing.T) {
 	spec.RegisterDaemon("worker", task)
 	configuration := testconfig.New(t, "job", &config_pb.Job{Cron: map[string]*config_pb.CronJob{
 		"refresh": {Schedule: proto.String("@weekly"), Disabled: proto.Bool(true)},
+		"invoice": {Disabled: proto.Bool(true)},
+		"worker":  {Schedule: proto.String("invalid")},
+		"other":   {RunImmediately: proto.Bool(true)},
 	}})
 	if _, err := NewManager(observability.logger, spec, observability.tracingProvider, observability.metricsProvider, configuration); err != nil {
 		t.Fatal(err)
@@ -326,9 +332,6 @@ func TestNewManagerDoesNotLogRegistrationsWhenConstructionFails(t *testing.T) {
 		}}},
 		{name: "later cron expression", configuration: &config_pb.Job{Cron: map[string]*config_pb.CronJob{
 			"later": {Schedule: proto.String("invalid")},
-		}}},
-		{name: "unknown configured job", configuration: &config_pb.Job{Cron: map[string]*config_pb.CronJob{
-			"missing": {},
 		}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
