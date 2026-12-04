@@ -298,6 +298,8 @@ flowchart TD
 
 WebSocket 默认对**传输载荷和解压后消息**分别施加 **1 MiB** 上限；旧的 `HTTP().WebSocket(...)` 注册入口也采用此默认值。上限针对整条消息，分片不能绕过；开启消息压缩时，两种大小都须满足上限，所以接近边界的不可压缩数据需要为压缩格式开销留余量。它不是连接数或进程总内存上限，也不是读取超时。
 
+握手请求带有 `Connection: Upgrade` 但 `Upgrade` 缺少 `websocket` 时，默认响应为 HTTP 426，并返回 `Upgrade: websocket`。配置 `server.Upgrader.Subprotocols` 后，服务端从客户端列出的子协议中选取第一个双方都支持的值。
+
 通过 Spec 的端点配置覆盖（`spec` 为已创建的 `*server.Spec`，`handler` 实现至少一种 WebSocket 事件接口）：
 
 ```go
