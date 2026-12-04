@@ -1,10 +1,44 @@
 package job
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/protobuf/encoding/protojson"
 )
+
+// jobConfig 保留共享配置中的原始条目，按本进程注册的 Cron 名称解码。
+type jobConfig struct {
+	Cron map[string]json.RawMessage `json:"cron,omitempty"`
+}
+
+// UnmarshalJSON 保留 Job 的字段匹配规则：顶层必须是对象，只有小写 cron 是协议字段。
+func (c *jobConfig) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return fmt.Errorf("job config must be an object")
+	}
+	c.Cron = nil
+	if raw := fields["cron"]; raw != nil {
+		return json.Unmarshal(raw, &c.Cron)
+	}
+	return nil
+}
+
+func (c *jobConfig) resolve(name string, base cronConfig) (cronConfig, error) {
+	if c == nil || c.Cron[name] == nil {
+		return resolveCronConfig(base, nil)
+	}
+	var override config_pb.CronJob
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(c.Cron[name], &override); err != nil {
+		return cronConfig{}, err
+	}
+	return resolveCronConfig(base, &override)
+}
 
 // cronConfig 是已合并的执行规则；没有指针，不与外部配置快照共享可变字段。
 type cronConfig struct {

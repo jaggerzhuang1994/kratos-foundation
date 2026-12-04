@@ -52,13 +52,13 @@ job:
       max_pending_runs: 1
 ```
 
-表达式支持五字段、六字段（含秒）以及 `@hourly`、`@every 1m` 等描述符，时区由 `job.WithLocation` 指定。配置只覆盖已注册 Cron；未知任务名和 Once/Daemon 名称均拒绝，不能通过配置动态创建 Task。三种并发枚举为 `ALLOW_OVERLAP`、`DELAY_IF_RUNNING`、`SKIP_IF_RUNNING`；旧分布式策略不再支持。
+表达式支持五字段、六字段（含秒）以及 `@hourly`、`@every 1m` 等描述符，时区由 `job.WithLocation` 指定。API 和 worker 可共用 `job.cron`。启动和热更新都只解析当前进程通过 `RegisterCron` 注册的同名条目，其他条目会被忽略。Once 和 Daemon 按各自的注册方式执行。三种并发枚举为 `ALLOW_OVERLAP`、`DELAY_IF_RUNNING`、`SKIP_IF_RUNNING`；旧分布式策略不再支持。
 
 ## 配置热更新与生命周期
 
-`NewManager(logger, spec, tracing, metrics, configManager)` 构造时读取并验证配置；configManager 可显式传 nil，表示只用静态声明。Bootstrap 正常注入应用 config.Manager。Start 再读取最新快照并建立 `job` 订阅，Stop 取消订阅；不额外返回 cleanup。由 App 管理 Start/Stop，应用先停止任务，再清理 Config Manager、日志和遥测资源。
+`NewManager(logger, spec, tracing, metrics, configManager)` 在有 Cron 注册且传入 configManager 时读取配置，Start 重读最新快照并订阅 `job`，Stop 取消订阅。Bootstrap 会注入应用的 config.Manager。直接构造时可传 nil，仅使用静态声明。由 App 管理 Start/Stop，应用先停止任务，再清理 Config Manager、日志和遥测资源。
 
-每次更新先完整校验全部任务，任一表达式、策略、容量或名称无效则整批拒绝，记录 `WARN job.config.rejected` 并保留上一份有效规则；初次构造或启动时无效则返回错误。合法变更记录 `INFO job.config.applied`。Config Manager 按轮询快照通知，短时间多次更新可能合并。
+每次更新先校验本进程的全部 Cron。任何一个的配置无法解析、表达式无效或并发参数非法，都会拒绝整批更新，记录 `WARN job.config.rejected` 并保留上一份有效规则；初次构造或启动时无效则返回错误。合法变更记录 `INFO job.config.applied`。Config Manager 按轮询快照通知，短时间多次更新可能合并。
 
 新表达式重新计算后续调度，旧周期不补跑。调度控制循环通过替换 robfig 条目应用更新，不等待正在执行的 Task。`run_immediately` 仅在 Manager 首次 Start 且任务启用时生效；构造后、Start 前的配置变化仍会影响本次启动。启动时禁用则跳过立即执行，运行中修改此字段、重新启用或修改定时规则都不会补触发。进程重启创建新的 Manager 后重新判断，不是跨进程生命周期只执行一次。
 
@@ -72,7 +72,7 @@ flowchart TD
  B --> C{整批校验通过?}
  C -- 否 --> X([返回错误])
  C -- 是 --> C1[按声明顺序 INFO job.registered]
- C1 --> D[Start 重读配置 建立订阅]
+ C1 --> D[含 Cron 时 Start 重读配置并建立订阅]
  D -- 失败 --> X
  D -- 成功 --> E[启动调度控制循环和任务]
  E --> E1{含 Cron?}

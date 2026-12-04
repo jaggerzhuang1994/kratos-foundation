@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
@@ -49,6 +50,30 @@ func TestCronConfigurationPriority(t *testing.T) {
 	}
 }
 
+func TestSharedJobConfigPreservesSectionFormat(t *testing.T) {
+	for _, tc := range []struct {
+		input   string
+		wantErr bool
+	}{
+		{`null`, true},
+		{`[]`, true},
+		{`{"cron":42}`, true},
+		{`{"cron":null}`, false},
+		{`{"CRON":{"refresh":{"schedule":"@daily"}}}`, false},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			var config jobConfig
+			err := json.Unmarshal([]byte(tc.input), &config)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("decode %s: %v", tc.input, err)
+			}
+			if len(config.Cron) != 0 {
+				t.Fatalf("unexpected cron overrides: %v", config.Cron)
+			}
+		})
+	}
+}
+
 func TestManagerValidatesMergedCronConfiguration(t *testing.T) {
 	logger, tracing, metrics := newTestObservability(t)
 	for _, tc := range []struct {
@@ -66,7 +91,7 @@ func TestManagerValidatesMergedCronConfiguration(t *testing.T) {
 		{name: "invalid registration capacity", schedule: "@hourly", options: []CronOption{WithMaxPendingRuns(-2)}},
 		{name: "overflow capacity", schedule: "@hourly", options: []CronOption{WithMaxPendingRuns(int(^uint(0) >> 1))}},
 		{name: "unknown policy", schedule: "@hourly", cfg: &config_pb.Job{Cron: map[string]*config_pb.CronJob{"task": {ConcurrentPolicy: config_pb.JobConcurrentPolicy(256).Enum()}}}},
-		{name: "unknown task", schedule: "@hourly", cfg: &config_pb.Job{Cron: map[string]*config_pb.CronJob{"typo": {}}}},
+		{name: "only another worker has an override", schedule: "@hourly", cfg: &config_pb.Job{Cron: map[string]*config_pb.CronJob{"other": {}}}, valid: true},
 		{name: "invalid config capacity", schedule: "@hourly", cfg: &config_pb.Job{Cron: map[string]*config_pb.CronJob{"task": {MaxPendingRuns: proto.Int32(-2)}}}},
 		{name: "valid config overrides invalid registration", schedule: "invalid", options: []CronOption{WithMaxPendingRuns(-2)}, cfg: &config_pb.Job{Cron: map[string]*config_pb.CronJob{"task": {Schedule: proto.String("@daily"), MaxPendingRuns: proto.Int32(1)}}}, valid: true},
 	} {

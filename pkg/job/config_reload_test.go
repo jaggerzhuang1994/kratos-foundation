@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/config"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 func TestConfigReloadIsAtomicAndDoesNotRepeatImmediateRun(t *testing.T) {
@@ -38,9 +40,9 @@ func TestConfigReloadIsAtomicAndDoesNotRepeatImmediateRun(t *testing.T) {
 		}
 	}()
 	prior := manager.cronJobs[0].resolved
-	invalid := &config_pb.Job{Cron: map[string]*config_pb.CronJob{
-		"first":  {Disabled: proto.Bool(true), Schedule: proto.String("@every 1m"), ConcurrentPolicy: config_pb.JobConcurrentPolicy_SKIP_IF_RUNNING.Enum()},
-		"second": {Schedule: proto.String("invalid")},
+	invalid := &jobConfig{Cron: map[string]json.RawMessage{
+		"first":  json.RawMessage(`{"disabled":true,"schedule":"@every 1m","concurrent_policy":"SKIP_IF_RUNNING"}`),
+		"second": json.RawMessage(`{"schedule":"invalid"}`),
 	}}
 	if err := manager.applyConfig(invalid); err == nil {
 		t.Fatal("invalid batch accepted")
@@ -48,7 +50,9 @@ func TestConfigReloadIsAtomicAndDoesNotRepeatImmediateRun(t *testing.T) {
 	if manager.cronJobs[0].resolved != prior {
 		t.Fatal("partially applied invalid batch")
 	}
-	valid := &config_pb.Job{Cron: map[string]*config_pb.CronJob{"first": {Schedule: proto.String("@every 1m"), RunImmediately: proto.Bool(true), ConcurrentPolicy: config_pb.JobConcurrentPolicy_SKIP_IF_RUNNING.Enum(), MaxPendingRuns: proto.Int32(0)}}}
+	valid := &jobConfig{Cron: map[string]json.RawMessage{
+		"first": json.RawMessage(`{"schedule":"@every 1m","runImmediately":true,"concurrentPolicy":"SKIP_IF_RUNNING","maxPendingRuns":0}`),
+	}}
 	if err := manager.applyConfig(valid); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,7 @@ func TestConfigurationBeforeStartUsesLatestImmediateSetting(t *testing.T) {
 	spec := NewSpec()
 	spec.RegisterCron("task", "@hourly", TaskFunc(func(context.Context) error { return nil }))
 	manager := newTestManager(t, spec)
-	if err := manager.applyConfig(&config_pb.Job{Cron: map[string]*config_pb.CronJob{"task": {RunImmediately: proto.Bool(true)}}}); err != nil {
+	if err := manager.applyConfig(&jobConfig{Cron: map[string]json.RawMessage{"task": json.RawMessage(`{"runImmediately":true}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -93,7 +97,18 @@ func TestRealConfigSubscriptionReschedulesAndStops(t *testing.T) {
 	_, tracing, metrics := newTestObservability(t)
 	logger, path := testFileFoundationLogger(t)
 	synctest.Test(t, func(t *testing.T) {
-		source := testconfig.NewMutableSource(t, "job", &config_pb.Job{Cron: map[string]*config_pb.CronJob{"refresh": {Schedule: proto.String("@every 1h"), RunImmediately: proto.Bool(false)}}})
+		shared := func(schedule any, immediate bool) *structpb.Struct {
+			t.Helper()
+			value, err := structpb.NewStruct(map[string]any{"cron": map[string]any{
+				"refresh":      map[string]any{"schedule": schedule, "run_immediately": immediate},
+				"other_worker": map[string]any{"disabled": "invalid boolean"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		source := testconfig.NewMutableSource(t, "job", shared("@every 1h", false))
 		cfg, cleanup, err := config.NewManager(config.Sources{source})
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +127,7 @@ func TestRealConfigSubscriptionReschedulesAndStops(t *testing.T) {
 		if runs.Load() != 0 {
 			t.Fatal("configured false ignored")
 		}
-		source.Update(t, &config_pb.Job{Cron: map[string]*config_pb.CronJob{"refresh": {Schedule: proto.String("@every 1s"), RunImmediately: proto.Bool(true)}}})
+		source.Update(t, shared("@every 1s", true))
 		time.Sleep(200 * time.Millisecond)
 		synctest.Wait()
 		if runs.Load() != 0 {
@@ -123,7 +138,7 @@ func TestRealConfigSubscriptionReschedulesAndStops(t *testing.T) {
 		if runs.Load() == 0 {
 			t.Fatal("new cron schedule not applied")
 		}
-		source.Update(t, &config_pb.Job{Cron: map[string]*config_pb.CronJob{"refresh": {Schedule: proto.String("invalid")}}})
+		source.Update(t, shared(123, true))
 		time.Sleep(200 * time.Millisecond)
 		synctest.Wait()
 		before := runs.Load()
