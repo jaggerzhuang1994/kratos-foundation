@@ -4,6 +4,16 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.16.1（2026-12-03）
+
 ### 修复
 
 - 升级 Gorilla WebSocket 至上游修复提交 `d67f41855da4`，客户端发送帧时使用 `crypto/rand` 生成掩码，修复 [GO-2026-6278](https://pkg.go.dev/vuln/GO-2026-6278)。
@@ -19,7 +29,14 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**修复**
+
+- **server**：升级 WebSocket 依赖并记录握手兼容性变化（`46f3db4`）
+- **job**：按当前进程注册的 Cron 应用共享配置（`5f59e49`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.16.0（`ebcaa48`）
 <!-- changelog:auto:end -->
 
 ## v2.16.0（2026-11-16）
