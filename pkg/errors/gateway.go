@@ -25,6 +25,9 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 	}
 	explicit := localStatus(err)
 	received := upstream.ResponseReceived || (explicit != nil && explicit.receivedHTTPStatus)
+	ingressErr := ctx.Err()
+	outboundExpired := !received && stderrors.Is(upstream.ContextErr, context.DeadlineExceeded)
+	outboundCanceled := !received && stderrors.Is(upstream.ContextErr, context.Canceled)
 	nativeCode := codes.OK
 	if explicit == nil {
 		if native := GRPCStatus(err); native != nil {
@@ -34,11 +37,12 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 			}
 		}
 	}
-	if explicit != nil && validHTTPError(int(explicit.Code)) && !inferredCancellation(explicit) {
+	if explicit != nil && validHTTPError(int(explicit.Code)) && !inferredCancellation(explicit) &&
+		(received || (ingressErr == nil && !outboundExpired && !outboundCanceled)) {
 		return gatewayStatus(explicit, err)
 	}
 
-	switch ctx.Err() {
+	switch ingressErr {
 	case context.Canceled:
 		state := New(499, "CLIENT_CANCELED", "Client Closed Request")
 		return gatewayCancellation(state, err, "caller")
@@ -57,8 +61,11 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 		if nativeCode == codes.Unavailable {
 			return gatewayStatus(New(http.StatusServiceUnavailable, "UNAVAILABLE", "Service Unavailable"), err)
 		}
-	} else if stderrors.Is(upstream.ContextErr, context.DeadlineExceeded) {
+	} else if outboundExpired {
 		return gatewayTimeout(err)
+	} else if outboundCanceled {
+		state := New(http.StatusBadGateway, "OUTBOUND_CANCELED", "Bad Gateway")
+		return gatewayCancellation(state, err, "outbound")
 	}
 	normalized := Normalize(err)
 	if state, ok := normalized.(*Error); ok && inferredCancellation(state) {

@@ -3,6 +3,7 @@ package deadline
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/textproto"
 	"strconv"
@@ -244,6 +245,24 @@ func TestClientRetainsProtocolErrorWhenDeadlineExpires(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestClientNormalizesDeadlineWhileReadingSuccessfulResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{FallbackTimeout: durationpb.New(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := transport.NewClientContext(t.Context(), &testTransport{kind: transport.KindHTTP, headers: testHeader{}})
+		_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
+			foundationhttp.RecordResponseStatus(ctx, http.StatusOK)
+			<-ctx.Done()
+			return nil, io.ErrUnexpectedEOF
+		})(ctx, nil)
+		if !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("incomplete HTTP response returned %v, want deadline exceeded", got)
+		}
+	})
 }
 
 type testTransport struct {

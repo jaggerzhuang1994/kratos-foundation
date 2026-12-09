@@ -3,6 +3,7 @@ package logging
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
@@ -278,6 +280,28 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 				t.Fatalf("status = %d %s, want %d %s", got.HTTPCode, got.Reason, tc.code, tc.reason)
 			}
 		})
+	}
+}
+
+func TestClientLogsIncompleteHTTPSuccessAsFailure(t *testing.T) {
+	logger, path := newTestLogger(t)
+	ctx := transport.NewClientContext(t.Context(), &testHTTPTransport{})
+	ctx = foundationhttp.TrackResponseStatus(ctx, false)
+	_, err := Client(logger, nil)(func(ctx context.Context, _ any) (any, error) {
+		foundationhttp.RecordResponseStatus(ctx, http.StatusOK)
+		return nil, io.ErrUnexpectedEOF
+	})(ctx, nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("handler error changed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"code=500 ", "reason=UNKNOWN ", "http.status_code=200 ", "result=failure"} {
+		if !strings.Contains(string(data), field) {
+			t.Fatalf("missing %q in access log: %s", field, data)
+		}
 	}
 }
 

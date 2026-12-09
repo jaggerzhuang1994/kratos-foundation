@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"testing"
 
@@ -93,6 +94,13 @@ func TestClientMetricKeepsNativeStatusAndSharedReason(t *testing.T) {
 	state := foundationerrors.ClientStatus(err, transport.KindGRPC, 0)
 	if code, reason := statusLabels(transport.KindGRPC, state); code != "Unavailable" || reason != "UNAVAILABLE" {
 		t.Fatalf("gRPC labels = %s/%s, want Unavailable/UNAVAILABLE", code, reason)
+	}
+}
+
+func TestClientMetricKeepsReceivedHTTPStatusOnBodyFailure(t *testing.T) {
+	state := foundationerrors.ClientStatus(io.ErrUnexpectedEOF, transport.KindHTTP, http.StatusOK)
+	if code, reason := statusLabels(transport.KindHTTP, state); code != "200" || reason != "UNKNOWN" {
+		t.Fatalf("HTTP labels = %s/%s, want 200/UNKNOWN", code, reason)
 	}
 }
 

@@ -14,6 +14,8 @@ type Status struct {
 	HTTPCode int
 	GRPCCode codes.Code
 	Reason   string
+	// ReceivedHTTPCode 保存收到的 HTTP 状态，即使随后读取或解码失败。
+	ReceivedHTTPCode int
 	// CancellationSource 仅在网关显式归因时使用，空值表示无需填写。
 	CancellationSource string
 }
@@ -27,7 +29,7 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 	}
 	if err == nil {
 		if receivedHTTPCode > 0 {
-			return Status{HTTPCode: receivedHTTPCode}
+			return Status{HTTPCode: receivedHTTPCode, ReceivedHTTPCode: receivedHTTPCode}
 		}
 		return Status{HTTPCode: http.StatusOK}
 	}
@@ -35,10 +37,15 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 	case transport.KindHTTP:
 		if state := localStatus(err); state != nil && validHTTPError(int(state.Code)) {
 			code := int(state.Code)
-			if receivedHTTPCode > 0 {
+			if validHTTPError(receivedHTTPCode) {
 				code = receivedHTTPCode
 			}
-			return Status{HTTPCode: code, Reason: state.Reason, CancellationSource: state.cancellationSource}
+			return Status{
+				HTTPCode:           code,
+				Reason:             state.Reason,
+				ReceivedHTTPCode:   receivedHTTPCode,
+				CancellationSource: state.cancellationSource,
+			}
 		}
 	case transport.KindGRPC:
 		if native := GRPCStatus(err); native != nil && native.Code() != codes.OK {
@@ -61,9 +68,10 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 		}
 	}
 	state := responseStatus(Normalize(err))
-	if receivedHTTPCode > 0 {
+	if validHTTPError(receivedHTTPCode) {
 		state.HTTPCode = receivedHTTPCode
 	}
+	state.ReceivedHTTPCode = receivedHTTPCode
 	return state
 }
 

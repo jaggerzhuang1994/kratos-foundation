@@ -16,6 +16,8 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 // 取消函数必须保留到 Body.Close；RoundTrip 返回只表示收到响应头，不能提前取消正文。
 func withRequestLifetime(lifetime context.Context, transport http.RoundTripper) http.RoundTripper {
 	return roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		// 重定向的每一跳都有独立响应状态，最后一跳在收到响应前失败时保持为 0。
+		foundationhttp.RecordResponseStatus(request.Context(), 0)
 		if err := lifetime.Err(); err != nil {
 			return nil, err
 		}

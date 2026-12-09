@@ -8,6 +8,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -66,41 +68,99 @@ func (e *forwardedGRPCError) Unwrap() error { return e.cause }
 func (e *forwardedGRPCError) GRPCStatus() *status.Status {
 	wire := e.native.Proto()
 	diagnostics := env.ExposeDiagnostics()
+	publicMessage := false
 	details := wire.Details[:0]
 	for _, detail := range wire.Details {
 		messageType := e.allowed[detail.MessageName()]
 		if messageType == nil {
 			continue
 		}
-		if encoded := approvedDetail(detail, messageType, diagnostics); encoded != nil {
+		if encoded, declaresMessage := approvedDetail(detail, messageType, diagnostics); encoded != nil {
 			details = append(details, encoded)
+			publicMessage = publicMessage || declaresMessage
 		}
 	}
 	wire.Details = details
+	if !diagnostics {
+		wire.ProtoReflect().SetUnknown(nil)
+		if !publicMessage {
+			// 按普通出口规则公开裸状态的消息，保留原生 code。被过滤的 ErrorInfo 也不授权公开消息。
+			bare := status.New(e.native.Code(), wire.Message).Err()
+			wire.Message = FromError(Normalize(bare)).Message
+		}
+	}
 	return status.FromProto(wire)
 }
 
-func approvedDetail(detail *anypb.Any, messageType protoreflect.MessageType, diagnostics bool) *anypb.Any {
+func approvedDetail(detail *anypb.Any, messageType protoreflect.MessageType, diagnostics bool) (*anypb.Any, bool) {
+	// 类型身份由 protobuf 全名决定；同名动态消息也需要同样的元数据清理。
+	if detail.MessageName() == "google.rpc.ErrorInfo" {
+		return approvedErrorInfo(detail, diagnostics)
+	}
 	message := messageType.New().Interface()
-	if err := detail.UnmarshalTo(message); err != nil {
+	if err := anypb.UnmarshalTo(detail, message, proto.UnmarshalOptions{DiscardUnknown: !diagnostics}); err != nil {
+		return nil, false
+	}
+	if diagnostics {
+		return detail, false
+	}
+	if containsDiagnosticDetails(message.ProtoReflect()) {
+		return nil, false
+	}
+	return encodeForwardedDetail(detail.TypeUrl, message), false
+}
+
+func approvedErrorInfo(detail *anypb.Any, diagnostics bool) (*anypb.Any, bool) {
+	info := &errdetails.ErrorInfo{}
+	if err := anypb.UnmarshalTo(detail, info, proto.UnmarshalOptions{DiscardUnknown: !diagnostics}); err != nil {
+		return nil, false
+	}
+	delete(info.Metadata, mdLegacyHTTPHeaderKey)
+	delete(info.Metadata, mdHTTPHeadersKey)
+	if !diagnostics {
+		delete(info.Metadata, mdErrStackKey)
+	}
+	return encodeForwardedDetail(detail.TypeUrl, info), info.Reason != ""
+}
+
+func encodeForwardedDetail(typeURL string, message proto.Message) *anypb.Any {
+	body, err := proto.Marshal(message)
+	if err != nil {
 		return nil
 	}
-	switch d := message.(type) {
-	case *errdetails.DebugInfo:
-		if !diagnostics {
-			return nil
+	return &anypb.Any{TypeUrl: typeURL, Value: body}
+}
+
+// containsDiagnosticDetails 检查允许列表内的复合详情，避免嵌套消息绕过生产出口规则。
+func containsDiagnosticDetails(message protoreflect.Message) bool {
+	diagnostic := false
+	if err := protorange.Range(message, func(path protopath.Values) error {
+		nested, ok := path.Index(-1).Value.Interface().(protoreflect.Message)
+		if ok && isDiagnosticDetail(nested) {
+			diagnostic = true
+			return protorange.Terminate
 		}
-	case *errdetails.ErrorInfo:
-		delete(d.Metadata, mdLegacyHTTPHeaderKey)
-		delete(d.Metadata, mdHTTPHeadersKey)
-		if !diagnostics {
-			delete(d.Metadata, mdErrStackKey)
-		}
-		clean, err := anypb.New(d)
-		if err != nil {
-			return nil
-		}
-		return clean
+		return nil
+	}); err != nil {
+		return true
 	}
-	return detail
+	return diagnostic
+}
+
+func isDiagnosticDetail(message protoreflect.Message) bool {
+	switch message.Descriptor().FullName() {
+	case "google.rpc.DebugInfo", "google.protobuf.Any":
+		return true
+	case "google.rpc.ErrorInfo":
+		field := message.Descriptor().Fields().ByName("metadata")
+		if field == nil || !field.IsMap() || field.MapKey().Kind() != protoreflect.StringKind {
+			return true
+		}
+		values := message.Get(field).Map()
+		return values.Has(protoreflect.ValueOfString(mdErrStackKey).MapKey()) ||
+			values.Has(protoreflect.ValueOfString(mdHTTPHeadersKey).MapKey()) ||
+			values.Has(protoreflect.ValueOfString(mdLegacyHTTPHeaderKey).MapKey())
+	default:
+		return false
+	}
 }

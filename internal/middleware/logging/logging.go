@@ -161,6 +161,9 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
 				}
+				if state.ReceivedHTTPCode > 0 && state.ReceivedHTTPCode != state.HTTPCode {
+					fields = append(fields, "http.status_code", state.ReceivedHTTPCode)
+				}
 				if client {
 					fields = append(fields, "attempt", attemptNumber)
 					if final {

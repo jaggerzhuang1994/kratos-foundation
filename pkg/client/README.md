@@ -104,6 +104,8 @@ HTTP 非 2xx 错误响应体最多接受 **1 MiB**。解码器最多实际读取
 
 `client.request.completed` 的 `code` 使用实际收到的 HTTP 状态或 gRPC 状态对应的 HTTP 码。日志、指标和重试共用状态分类，gRPC 指标的 `code` 仍为原生状态名。收到业务 `reason` 时保留原值。原生 gRPC 状态缺少业务 `reason` 时使用 gRPC 状态名，取消保留 `CLIENT_CANCELED`。deadline 保留传输层已经交付的错误。本地错误按框架规则归一化。调用方可用 `foundationerrors.FromError(err)` 读取两种协议恢复出的业务字段，原生 gRPC 状态仍可从原始 `err` 读取。
 
+收到 HTTP 成功状态后读取或解码失败时，客户端访问日志的 `code` 反映失败，`http.status_code` 保存收到的状态。客户端指标继续使用实际收到的 HTTP 状态。
+
 ```mermaid
 flowchart TD
     A([HTTP 客户端收到上游响应]) --> B{状态为 2xx?}

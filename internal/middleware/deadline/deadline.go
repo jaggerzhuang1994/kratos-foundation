@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +83,8 @@ func hasProtocolStatus(ctx context.Context, tr transport.Transporter, err error)
 	}
 	switch tr.Kind() {
 	case transport.KindHTTP:
-		return foundationhttp.ReceivedStatus(ctx) > 0
+		code := foundationhttp.ReceivedStatus(ctx)
+		return code >= http.StatusBadRequest && code <= 599
 	case transport.KindGRPC:
 		state := foundationerrors.GRPCStatus(err)
 		return state != nil && state.Code() != codes.OK

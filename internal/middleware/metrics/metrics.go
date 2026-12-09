@@ -188,5 +188,8 @@ func statusLabels(kind transport.Kind, state foundationerrors.Status) (code, rea
 	if kind == transport.KindGRPC {
 		return state.GRPCCode.String(), state.Reason
 	}
+	if state.ReceivedHTTPCode > 0 {
+		return strconv.Itoa(state.ReceivedHTTPCode), state.Reason
+	}
 	return strconv.Itoa(state.HTTPCode), state.Reason
 }

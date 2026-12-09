@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/transport"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,6 +21,7 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 	defer cancelExpired()
 
 	canceledReply := status.Error(codes.Canceled, "upstream cancellation detail")
+	localRejection := kratoserrors.ServiceUnavailable("CIRCUITBREAKER", "open")
 	observed := UpstreamResult{ResponseReceived: true}
 	for _, tc := range []struct {
 		name     string
@@ -31,8 +33,12 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 		source   string
 	}{
 		{name: "caller canceled", ctx: canceled, err: canceledReply, code: 499, reason: "CLIENT_CANCELED", source: "caller"},
+		{name: "caller canceled before local rejection", ctx: canceled, err: localRejection, code: 499, reason: "CLIENT_CANCELED", source: "caller"},
+		{name: "caller canceled after remote error", ctx: canceled, err: NewHTTPResponseError(503, "UNAVAILABLE", "busy"), code: 503, reason: "UNAVAILABLE"},
 		{name: "caller deadline", ctx: expired, err: canceledReply, code: 504, reason: "DEADLINE_EXCEEDED"},
 		{name: "outbound deadline", ctx: ctx, err: stderrors.New("connection ended"), upstream: UpstreamResult{ContextErr: context.DeadlineExceeded}, code: 504, reason: "DEADLINE_EXCEEDED"},
+		{name: "outbound deadline before local rejection", ctx: ctx, err: localRejection, upstream: UpstreamResult{ContextErr: context.DeadlineExceeded}, code: 504, reason: "DEADLINE_EXCEEDED"},
+		{name: "gateway canceled the outbound call", ctx: ctx, err: canceledReply, upstream: UpstreamResult{ContextErr: context.Canceled}, code: 502, reason: "OUTBOUND_CANCELED", source: "outbound"},
 		{name: "native upstream cancellation", ctx: ctx, err: canceledReply, upstream: observed, code: 502, reason: "UPSTREAM_CANCELED", source: "upstream"},
 		{name: "normalized upstream cancellation", ctx: ctx, err: Normalize(context.Canceled), upstream: observed, code: 502, reason: "UPSTREAM_CANCELED", source: "upstream"},
 		{name: "HTTP cancellation with recorded response", ctx: ctx, err: NewHTTPResponseError(499, "CLIENT_CANCELED", "canceled"), code: 502, reason: "UPSTREAM_CANCELED", source: "upstream"},
