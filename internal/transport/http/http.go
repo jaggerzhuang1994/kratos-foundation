@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"maps"
@@ -200,6 +201,10 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 				WithCause(fmt.Errorf("http error response body exceeds %d bytes", maxErrorBodySize))
 		}
 		if err != nil {
+			// 连接生命周期也可中断读体。此时错误表示本地取消，已收到的状态仅供观测。
+			if stderrors.Is(err, context.Canceled) || stderrors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			return errors.New(res.StatusCode, "", res.Status).WithCause(err)
 		}
 		decoded, err := decodeErrorResponse(res, data)

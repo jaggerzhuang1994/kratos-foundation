@@ -329,8 +329,8 @@ func TestGatewayDistinguishesPartialHTTPErrorFromDeliveredError(t *testing.T) {
 	}
 	response := &http.Response{StatusCode: 499, Status: "499 Client Closed Request", Body: body}
 	partialErr := Decoder()(ctx, response)
-	if foundationerrors.Code(partialErr) != 499 || !errors.Is(partialErr, context.DeadlineExceeded) ||
-		foundationerrors.HTTPResponseReceived(partialErr) {
+	if !errors.Is(partialErr, context.DeadlineExceeded) || foundationerrors.HTTPResponseReceived(partialErr) ||
+		foundationerrors.Code(foundationerrors.Normalize(partialErr)) != http.StatusGatewayTimeout {
 		t.Fatalf("partial response state = %v", partialErr)
 	}
 	upstream := foundationerrors.UpstreamResult{ContextErr: context.DeadlineExceeded}

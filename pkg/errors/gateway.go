@@ -68,8 +68,11 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 		return gatewayCancellation(state, err, "outbound")
 	}
 	normalized := Normalize(err)
-	if state, ok := normalized.(*Error); ok && inferredCancellation(state) {
-		return gatewayCancellation(state, normalized, "unknown")
+	if state, ok := normalized.(*Error); ok {
+		if inferredCancellation(state) {
+			return gatewayCancellation(state, normalized, "unknown")
+		}
+		return gatewayStatus(state, normalized)
 	}
 	return normalized
 }

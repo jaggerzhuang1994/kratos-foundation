@@ -45,6 +45,7 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 		{name: "unknown origin", ctx: ctx, err: canceledReply, code: 499, reason: "CLIENT_CANCELED", source: "unknown"},
 		{name: "remote deadline", ctx: ctx, err: status.Error(codes.DeadlineExceeded, "server detail"), upstream: observed, code: 504, reason: "DEADLINE_EXCEEDED"},
 		{name: "remote unavailable", ctx: ctx, err: status.Error(codes.Unavailable, "server detail"), upstream: observed, code: 503, reason: "UNAVAILABLE"},
+		{name: "bare remote rejection", ctx: ctx, err: status.Error(codes.PermissionDenied, "denied"), upstream: observed, code: 403},
 		{name: "explicit five hundred", ctx: ctx, err: New(500, "REJECTED", "declared").WithCause(context.Canceled), code: 500, reason: "REJECTED"},
 		{name: "explicit cancellation", ctx: ctx, err: New(499, "JOB_CANCELED", "job was canceled"), upstream: observed, code: 499, reason: "JOB_CANCELED"},
 		{name: "joined explicit rejection", ctx: ctx, err: stderrors.Join(context.Canceled, New(403, "FORBIDDEN", "denied")), upstream: observed, code: 403, reason: "FORBIDDEN"},
