@@ -11,6 +11,9 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	deadlinecore "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -43,6 +46,9 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 	return func(handler middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, request any) (any, error) {
 			operation, tr := operationFromClientContext(ctx)
+			if tr != nil && tr.Kind() == transport.KindHTTP {
+				ctx = foundationhttp.TrackResponseStatus(ctx, false)
+			}
 			invokeHandler := func(ctx context.Context, request any) (any, error) {
 				if tr != nil && tr.Kind() == transport.KindHTTP {
 					if remaining, ok := remaining(ctx); ok {
@@ -53,18 +59,35 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 					}
 				}
 				response, err := handler(ctx, request)
-				if err != nil && ctx.Err() != nil {
+				if err != nil && ctx.Err() != nil && !hasProtocolStatus(ctx, tr, err) {
 					return response, clientContextError(tr, ctx.Err())
 				}
 				return response, err
 			}
 
 			response, err := invoke(ctx, request, operation, store, invokeHandler)
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
+				!hasProtocolStatus(ctx, tr, err) {
 				return response, clientContextError(tr, err)
 			}
 			return response, err
 		}
+	}
+}
+
+// hasProtocolStatus 保留传输层已经交付的状态，包括 gRPC 库交付的本地状态。
+func hasProtocolStatus(ctx context.Context, tr transport.Transporter, err error) bool {
+	if tr == nil {
+		return false
+	}
+	switch tr.Kind() {
+	case transport.KindHTTP:
+		return foundationhttp.ReceivedStatus(ctx) > 0
+	case transport.KindGRPC:
+		state := foundationerrors.GRPCStatus(err)
+		return state != nil && state.Code() != codes.OK
+	default:
+		return false
 	}
 }
 

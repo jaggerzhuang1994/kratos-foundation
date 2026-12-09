@@ -3,7 +3,6 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -12,9 +11,8 @@ import (
 	"github.com/go-kratos/kratos/v2/transport"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/servicename"
@@ -70,7 +68,7 @@ func splitFramework(business, framework middleware.Middleware) middleware.Middle
 }
 
 // Client 创建使用应用私有 Meter 的客户端指标中间件（client_requests_*，每次实际请求记一次）。
-// code 标签：gRPC 为返回的 gRPC 状态名；HTTP 为收到的原始状态码，需要 HTTP 传输层调用 SetHTTPStatus，
+// code 标签：gRPC 为返回的 gRPC 状态名；HTTP 为传输层记录的原始状态码，
 // 没有收到响应（连接失败、超时、本地熔断）时为归一化后的状态码（取消 499、超时 504、其他 500）。
 func Client(provider metrics.Provider, config Config) (middleware.Middleware, error) {
 	if config.GetDisable() {
@@ -144,7 +142,7 @@ func observeServer(m *requestMetrics) middleware.Middleware {
 			started := time.Now()
 			reply, err := next(ctx, req)
 			duration := time.Since(started)
-			code, reason := statusLabels(kind, err, 0)
+			code, reason := statusLabels(kind, foundationerrors.ServerStatus(err, kind))
 			if kind == transport.KindHTTP {
 				if deferred := deferredRecordFrom(ctx); deferred != nil {
 					// 状态码在中间件返回之后才由编码器或业务路由写出：耗时按中间件口径，code 等响应写完再取
@@ -171,50 +169,24 @@ func observeClient(m *requestMetrics) middleware.Middleware {
 			if info, ok := transport.FromClientContext(ctx); ok {
 				kind, operation = info.Kind(), info.Operation()
 			}
-			var received *httpStatus
 			if kind == transport.KindHTTP {
-				ctx, received = withHTTPStatus(ctx)
+				ctx = foundationhttp.TrackResponseStatus(ctx, true)
 			}
 			started := time.Now()
 			reply, err := next(ctx, req)
 			duration := time.Since(started)
-			code, reason := statusLabels(kind, err, received.get())
+			state := foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))
+			code, reason := statusLabels(kind, state)
 			m.record(ctx, string(kind), operation, code, reason, duration)
 			return reply, err
 		}
 	}
 }
 
-// statusLabels 返回 code 与 reason 标签。gRPC 的 code 为状态名；HTTP 有原始状态码（httpStatus > 0）时原样使用，
-// 否则成功为 200、失败为归一化后的状态码。reason 为业务错误原因（成功时为空）。
-func statusLabels(kind transport.Kind, err error, httpStatus int) (code, reason string) {
-	failedCode := http.StatusInternalServerError
-	if err != nil {
-		if state := foundationerrors.FromError(foundationerrors.Normalize(err)); state != nil {
-			failedCode, reason = int(state.Code), state.Reason
-		}
-	}
+// statusLabels 将同一状态投影到已有的 HTTP 数字或 gRPC 状态名标签。
+func statusLabels(kind transport.Kind, state foundationerrors.Status) (code, reason string) {
 	if kind == transport.KindGRPC {
-		return grpcCode(err).String(), reason
+		return state.GRPCCode.String(), state.Reason
 	}
-	switch {
-	case httpStatus > 0:
-		return strconv.Itoa(httpStatus), reason
-	case err == nil:
-		return strconv.Itoa(http.StatusOK), ""
-	default:
-		return strconv.Itoa(failedCode), reason
-	}
-}
-
-// grpcCode 返回调用实际得到的 gRPC 状态：错误本身带 gRPC 状态（对端返回或框架错误）时直接使用；
-// 没有状态的本地错误先按框架规则归一化再换算（取消为 Canceled、超时为 DeadlineExceeded、其他为 Internal）。
-func grpcCode(err error) codes.Code {
-	if err == nil {
-		return codes.OK
-	}
-	if s, ok := status.FromError(err); ok {
-		return s.Code()
-	}
-	return status.Code(foundationerrors.Normalize(err))
+	return strconv.Itoa(state.HTTPCode), state.Reason
 }

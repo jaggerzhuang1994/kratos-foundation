@@ -273,8 +273,9 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 		{"gRPC success status attached to error", transport.KindGRPC, foundationerrors.New(200, "INVALID", "internal"), 500, "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, reason := requestStatus(tc.err, true, tc.kind); code != tc.code || reason != tc.reason {
-				t.Fatalf("status = %d %s, want %d %s", code, reason, tc.code, tc.reason)
+			got := requestStatus(t.Context(), tc.err, true, tc.kind)
+			if got.HTTPCode != tc.code || got.Reason != tc.reason {
+				t.Fatalf("status = %d %s, want %d %s", got.HTTPCode, got.Reason, tc.code, tc.reason)
 			}
 		})
 	}

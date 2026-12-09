@@ -264,10 +264,19 @@ func TestEncoderKeepsLegacyErrorDataConsistent(t *testing.T) {
 }
 
 func TestDecoderFallsBackForMalformedBody(t *testing.T) {
-	err := Decoder()(context.Background(), &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: io.NopCloser(strings.NewReader("not-json"))})
-	se := foundationerrors.FromError(err)
-	if se == nil || se.Code != http.StatusBadGateway || se.Message != "502 Bad Gateway" {
-		t.Fatalf("unexpected error: %v", err)
+	for _, body := range []string{"not-json", "null"} {
+		t.Run(body, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Status:     "502 Bad Gateway",
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}
+			err := Decoder()(t.Context(), response)
+			se := foundationerrors.FromError(err)
+			if se == nil || se.Code != http.StatusBadGateway || se.Message != "502 Bad Gateway" || se.Unwrap() == nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }
 

@@ -2,7 +2,6 @@ package logging
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	kratoslog "github.com/go-kratos/kratos/v2/log"
@@ -11,14 +10,12 @@ import (
 	"github.com/go-kratos/kratos/v2/transport/http"
 	"github.com/gorilla/websocket"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/servicename"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
-	rpccode "google.golang.org/genproto/googleapis/rpc/code"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // Config 是访问日志中间件对应的 protobuf 配置类型。
@@ -150,16 +147,19 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			if attempt != nil {
 				attemptNumber = attempt.number
 			}
+			state := requestStatus(ctx, err, client, kind)
 			writeCompleted := func(final bool) {
-				code, reason := requestStatus(err, client, kind)
 				fields := []any{
 					"event", component + ".request.completed",
 					"transport", kind.String(),
 					"operation", operation,
-					"code", code,
-					"reason", reason,
+					"code", state.HTTPCode,
+					"reason", state.Reason,
 					"duration", duration,
 					"msg", "request completed",
+				}
+				if state.CancellationSource != "" {
+					fields = append(fields, "cancellation.source", state.CancellationSource)
 				}
 				if client {
 					fields = append(fields, "attempt", attemptNumber)
@@ -183,37 +183,9 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 	}
 }
 
-// requestStatus 优先使用客户端实际收到的状态，服务端和本地错误按框架规则归一化。
-func requestStatus(err error, client bool, kind transport.Kind) (int, string) {
-	if err != nil && client {
-		switch kind {
-		case transport.KindHTTP:
-			var remote *foundationerrors.Error
-			if errors.As(err, &remote) && remote != nil && remote.Code >= 400 && remote.Code <= 599 {
-				return int(remote.Code), remote.Reason
-			}
-		case transport.KindGRPC:
-			if native, ok := status.FromError(err); ok && native.Code() != codes.OK {
-				remote := foundationerrors.FromError(err)
-				if remote.Code < 400 || remote.Code > 599 {
-					break
-				}
-				reason := remote.Reason
-				if reason == "" {
-					code := native.Code()
-					switch {
-					case code == codes.Canceled:
-						reason = "CLIENT_CANCELED"
-					case code <= codes.Unauthenticated:
-						reason = rpccode.Code(code).String()
-					default:
-						reason = "UNKNOWN"
-					}
-				}
-				return int(remote.Code), reason
-			}
-		}
+func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) foundationerrors.Status {
+	if client {
+		return foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))
 	}
-	normalized := foundationerrors.Normalize(err)
-	return foundationerrors.Code(normalized), foundationerrors.Reason(normalized)
+	return foundationerrors.ServerStatus(err, kind)
 }

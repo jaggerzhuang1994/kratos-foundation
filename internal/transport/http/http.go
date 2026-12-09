@@ -184,7 +184,7 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 		// 以实际读取量判定上限，兼容 chunked 或不可信的 Content-Length。
 		data, err := io.ReadAll(io.LimitReader(res.Body, maxErrorBodySize+1))
 		if len(data) > maxErrorBodySize {
-			return errors.New(res.StatusCode, "", res.Status).
+			return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).
 				WithCause(fmt.Errorf("http error response body exceeds %d bytes", maxErrorBodySize))
 		}
 		if err == nil {
@@ -194,12 +194,12 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 				return decoded
 			}
 		}
-		return errors.New(res.StatusCode, "", res.Status).WithCause(err)
+		return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
 	}
 }
 
 func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, error) {
-	var wire struct {
+	var wire *struct {
 		Code     *int              `json:"code"`
 		Message  string            `json:"message"`
 		Data     json.RawMessage   `json:"data"`
@@ -209,7 +209,10 @@ func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, err
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return nil, err
 	}
-	se := errors.New(res.StatusCode, wire.Reason, wire.Message).WithMetadata(wire.Metadata)
+	if wire == nil {
+		return nil, fmt.Errorf("http error response is null")
+	}
+	se := errors.NewHTTPResponseError(res.StatusCode, wire.Reason, wire.Message).WithMetadata(wire.Metadata)
 	// 仅当顶层字段缺失时读旧字段，显式的 0 和 null 保持原义。
 	if wire.Code != nil {
 		se = se.WithReasonCode(*wire.Code)

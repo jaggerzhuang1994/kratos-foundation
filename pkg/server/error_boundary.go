@@ -20,16 +20,25 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
 			reply, original := next(ctx, req)
-			err := foundationerrors.FromError(foundationerrors.Normalize(original))
+			info, _ := transport.FromServerContext(ctx)
+			normalize := foundationerrors.Normalize
+			if info != nil && info.Kind() == transport.KindGRPC {
+				normalize = foundationerrors.NormalizeGRPC
+			}
+			normalized := normalize(original)
+			err := foundationerrors.FromError(normalized)
 			// 内层恢复的 panic 已记录过类型、panic 值与堆栈，这里不再重复记录。
 			if err == nil {
 				return reply, nil
 			}
 			if err.Code >= 500 {
+				if normalized != err {
+					err = err.WithCause(original)
+				}
 				var summary error = err
 				if cause := err.Unwrap(); !errtree.IsNil(cause) {
 					if errors.Is(cause, errRequestPanicked) {
-						return reply, err
+						return reply, normalized
 					}
 					summary = cause
 				}
@@ -51,7 +60,7 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 					"error", cause,
 				).Warn("request failed")
 			}
-			return reply, err
+			return reply, normalized
 		}
 	}
 }
