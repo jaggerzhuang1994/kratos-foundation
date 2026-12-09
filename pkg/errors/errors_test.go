@@ -74,6 +74,23 @@ func wrapWithOuterStack(cause error) *Error {
 	return New(500, "OUTER", "outer").WithErrStack().WithCause(cause)
 }
 
+func TestCapturedStackPreservesWrappedRemoteAndLocalFrames(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	remote := createStackError().GRPCStatus().Err()
+	localCause := stderrors.New("local rejection details")
+	wrapped := stderrors.Join(fmt.Errorf("remote call: %w", remote), localCause)
+	outer := wrapWithOuterStack(wrapped)
+	captured := outer.CapturedStack()
+	for _, name := range []string{"pkg/errors.createStackError", "pkg/errors.wrapWithOuterStack"} {
+		if strings.Count(captured, name) != 1 {
+			t.Fatalf("missing or repeated frame %s in %q", name, captured)
+		}
+	}
+	if strings.Contains(captured, localCause.Error()) || !strings.Contains(outer.ErrStack(), localCause.Error()) {
+		t.Fatalf("unexpected cause handling in %q", captured)
+	}
+}
+
 // 多层包装只保留各层显式采集的栈，每段栈恰好出现一次；格式化不会追加新的调用栈。
 func TestNestedErrStackContainsEachCaptureOnce(t *testing.T) {
 	t.Setenv("APP_ENV", "local")

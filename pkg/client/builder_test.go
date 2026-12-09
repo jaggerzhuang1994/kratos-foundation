@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	nethttp "net/http"
@@ -18,6 +20,7 @@ import (
 	kratosmetadata "github.com/go-kratos/kratos/v2/metadata"
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/registry"
+	kratosgrpc "github.com/go-kratos/kratos/v2/transport/grpc"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/appinfo"
@@ -25,6 +28,7 @@ import (
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
+	foundationserver "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"go.opentelemetry.io/otel/trace"
@@ -177,7 +181,10 @@ func TestBuilderGRPCUnavailableIncludesClientName(t *testing.T) {
 		}
 	})
 
-	result, err := newTestRealBuilder(t, nil).build(t.Context(), newClientSpec("orders", &config_pb.ClientOption{
+	builder := newTestRealBuilder(t, nil)
+	logger, logs := newRecordingLogger()
+	builder.logger = logger
+	result, err := builder.build(t.Context(), newClientSpec("orders", &config_pb.ClientOption{
 		Target: "passthrough:///" + listener.Addr().String(),
 	}, nil, observability.Defaults{}))
 	if err != nil {
@@ -190,6 +197,10 @@ func TestBuilderGRPCUnavailableIncludesClientName(t *testing.T) {
 	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), `client "orders"`) ||
 		!strings.Contains(err.Error(), "/grpc.health.v1.Health/Check") {
 		t.Fatalf("gRPC call error lacks client context: %v", err)
+	}
+	wantLog := map[string]any{"event": "client.request.completed", "code": 503, "reason": "UNAVAILABLE", "result": "failure"}
+	if !logs.hasRecord("request completed", wantLog) {
+		t.Fatalf("client summary did not retain Unavailable: %v", logs.records)
 	}
 }
 
@@ -384,6 +395,183 @@ func TestBuilderHTTPContextAndErrorRemainCompatibleWithV1Server(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("v1 server did not observe v2 HTTP context")
 	}
+}
+
+func TestBuilderErrorRoundTripAcrossHTTPAndGRPCHops(t *testing.T) {
+	for _, appEnv := range []string{"dev", "prod"} {
+		t.Run(appEnv, func(t *testing.T) {
+			t.Setenv("APP_ENV", appEnv)
+			t.Setenv("APP_DEBUG", "true")
+			for _, tc := range []struct {
+				name          string
+				origin, relay config_pb.Protocol
+			}{
+				{"HTTP_to_HTTP", config_pb.Protocol_HTTP, config_pb.Protocol_HTTP},
+				{"HTTP_to_gRPC", config_pb.Protocol_HTTP, config_pb.Protocol_GRPC},
+				{"gRPC_to_HTTP", config_pb.Protocol_GRPC, config_pb.Protocol_HTTP},
+				{"gRPC_to_gRPC", config_pb.Protocol_GRPC, config_pb.Protocol_GRPC},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					const originStack = "origin.capture\n\torigin.go:42"
+					const data = `{"id":9007199254740993}`
+					cause := errors.New("quota does not satisfy the configured rule")
+					original := foundationerrors.New(422, "VALIDATOR", "invalid quota").
+						WithReasonCode(42201).
+						WithMetadata(map[string]string{"public": "visible", "err_stack": originStack}).
+						WithHTTPData(json.RawMessage(data)).
+						WithValidationError([]*foundationerrors.ValidationError{{Field: "quota", Reason: "invalid"}}).
+						WithCause(cause)
+					callOrigin, originServerLogs, originClientLogs := newErrorHopClient(t, tc.origin, func(context.Context) error { return original })
+					callRelay, _, relayClientLogs := newErrorHopClient(t, tc.relay, func(ctx context.Context) error {
+						return forwardRoundTripError(callOrigin(ctx))
+					})
+					parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+					ctx, cancel := context.WithTimeout(trace.ContextWithSpanContext(t.Context(), parent), 5*time.Second)
+					defer cancel()
+					callErr := callRelay(ctx)
+					restored := foundationerrors.FromError(callErr)
+					if restored == nil || restored.Code != 422 || restored.Reason != "VALIDATOR" || restored.ReasonCode() != 42201 || restored.Message != "invalid quota" {
+						t.Fatalf("public error changed across hops: %v", callErr)
+					}
+					gotData, err := json.Marshal(restored.HTTPData())
+					if err != nil || string(gotData) != data || restored.PublicMetadata()["public"] != "visible" {
+						t.Fatalf("error data or metadata lost: %s metadata=%v error=%v", gotData, restored.PublicMetadata(), err)
+					}
+					if details := restored.ValidationError(); len(details) != 1 || details[0].Field != "quota" {
+						t.Fatalf("validation details lost: %v", details)
+					}
+					if errors.Unwrap(restored) != nil {
+						t.Fatal("remote response unexpectedly constructed a Go cause")
+					}
+					diagnostics := restored.ErrStack()
+					if appEnv == "dev" {
+						if strings.Count(diagnostics, originStack) != 1 || strings.Count(diagnostics, "client.forwardRoundTripError") != 1 {
+							t.Fatalf("stack lost or duplicated across hops: %s", diagnostics)
+						}
+						if got := strings.Contains(diagnostics, cause.Error()); got != (tc.origin == config_pb.Protocol_GRPC) {
+							t.Fatalf("origin cause diagnostics present=%t: %s", got, diagnostics)
+						}
+					} else if diagnostics != "" {
+						t.Fatalf("production response carried diagnostics: %s", diagnostics)
+					}
+					traceID := parent.TraceID().String()
+					if !originServerLogs.hasRecord("request failed", map[string]any{
+						"event": "server.request.failed", "level": kratoslog.LevelWarn, "trace.id": traceID,
+						"code": 422, "reason": "VALIDATOR", "error": cause,
+					}) {
+						t.Fatal("origin cause log missing or trace lost")
+					}
+					for _, logs := range []*logRecorder{originClientLogs, relayClientLogs} {
+						if !logs.hasRecord("request completed", map[string]any{
+							"event": "client.request.completed", "trace.id": traceID, "code": 422, "reason": "VALIDATOR", "result": "failure",
+						}) {
+							t.Fatal("client log missing or trace lost")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+//go:noinline
+func forwardRoundTripError(err error) error {
+	if err == nil {
+		return foundationerrors.New(500, "TEST", "unexpected success")
+	}
+	wrapped := fmt.Errorf("relay dependency: %w", err)
+	return foundationerrors.FromError(wrapped).WithCause(wrapped).WithErrStack()
+}
+
+type errorHopHealthServer struct {
+	healthpb.UnimplementedHealthServer
+	handle func(context.Context) error
+}
+
+func (s errorHopHealthServer) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	return nil, s.handle(ctx)
+}
+
+func newErrorHopClient(t *testing.T, protocol config_pb.Protocol, handle func(context.Context) error) (func(context.Context) error, *logRecorder, *logRecorder) {
+	t.Helper()
+	builder := newTestRealBuilder(t, nil)
+	serverLogger, serverLogs := newRecordingLogger()
+	clientLogger, clientLogs := newRecordingLogger()
+	builder.logger = clientLogger.With("trace.id", kratostracing.TraceID())
+	serverLogger = serverLogger.With("trace.id", kratostracing.TraceID())
+	spec := foundationserver.NewSpec()
+	conf := &config_pb.Server{Http: &config_pb.HttpServerOption{
+		Disable: proto.Bool(protocol == config_pb.Protocol_GRPC),
+		Health:  &config_pb.HttpServerOption_Health{Disable: proto.Bool(true)},
+		Metrics: &config_pb.HttpServerOption_Metrics{Disable: proto.Bool(true)},
+	}}
+	var httpHandler foundationserver.HTTPServer
+	var target string
+	if protocol == config_pb.Protocol_HTTP {
+		spec.HTTP().Register(func(srv foundationserver.HTTPServer) error {
+			httpHandler = srv
+			return foundationserver.HandleHTTP(nethttp.MethodGet, "/", func(req *nethttp.Request) (any, error) {
+				return nil, handle(req.Context())
+			})(srv)
+		})
+	} else {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		target = "passthrough:///" + listener.Addr().String()
+		spec.GRPC().Option(kratosgrpc.Listener(listener)).Register(func(srv foundationserver.GRPCServer) error {
+			healthpb.RegisterHealthServer(srv, errorHopHealthServer{handle: handle})
+			return nil
+		})
+	}
+	runtime, cleanup, err := foundationserver.NewRuntime(testconfig.New(t, "server", conf), serverLogger, builder.metrics, builder.tracing, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	if protocol == config_pb.Protocol_HTTP {
+		srv := httptest.NewServer(httpHandler)
+		t.Cleanup(srv.Close)
+		target = srv.URL
+	} else {
+		_, srv := runtime.Servers()
+		finished := make(chan error, 1)
+		go func() { finished <- srv.Start(t.Context()) }()
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Stop(ctx); err != nil {
+				t.Error(err)
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-ctx.Done():
+				t.Error("gRPC server did not stop")
+			}
+		})
+	}
+	result, err := builder.build(t.Context(), newClientSpec("error-hop", &config_pb.ClientOption{
+		Protocol: protocol.Enum(), Target: target,
+	}, nil, observability.Defaults{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = result.close() })
+	if protocol == config_pb.Protocol_HTTP {
+		return func(ctx context.Context) error {
+			return result.httpClient.Invoke(ctx, nethttp.MethodGet, "/", nil, &map[string]any{})
+		}, serverLogs, clientLogs
+	}
+	grpcClient := healthpb.NewHealthClient(result.grpcClient)
+	return func(ctx context.Context) error {
+		_, err := grpcClient.Check(ctx, &healthpb.HealthCheckRequest{})
+		return err
+	}, serverLogs, clientLogs
 }
 
 type legacyHTTPContext struct {

@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	kratoslog "github.com/go-kratos/kratos/v2/log"
@@ -15,6 +16,9 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/servicename"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	rpccode "google.golang.org/genproto/googleapis/rpc/code"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Config 是访问日志中间件对应的 protobuf 配置类型。
@@ -132,10 +136,11 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			}
 			reply, err := next(ctx, req)
 			duration := time.Since(started)
-			var operation, kind string
+			var operation string
+			var kind transport.Kind
 			if ok {
 				operation = info.Operation()
-				kind = info.Kind().String()
+				kind = info.Kind()
 			}
 			write := logger.WithContext(ctx).Infow
 			if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
@@ -146,13 +151,13 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				attemptNumber = attempt.number
 			}
 			writeCompleted := func(final bool) {
-				normalized := foundationerrors.Normalize(err)
+				code, reason := requestStatus(err, client, kind)
 				fields := []any{
 					"event", component + ".request.completed",
-					"transport", kind,
+					"transport", kind.String(),
 					"operation", operation,
-					"code", foundationerrors.Code(normalized),
-					"reason", foundationerrors.Reason(normalized),
+					"code", code,
+					"reason", reason,
 					"duration", duration,
 					"msg", "request completed",
 				}
@@ -176,4 +181,36 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			return reply, err
 		}
 	}
+}
+
+// requestStatus 优先使用客户端实际收到的状态，服务端和本地错误按框架规则归一化。
+func requestStatus(err error, client bool, kind transport.Kind) (int, string) {
+	if err != nil && client {
+		switch kind {
+		case transport.KindHTTP:
+			var remote *foundationerrors.Error
+			if errors.As(err, &remote) && remote != nil && remote.Code >= 400 && remote.Code <= 599 {
+				return int(remote.Code), remote.Reason
+			}
+		case transport.KindGRPC:
+			if native, ok := status.FromError(err); ok {
+				remote := foundationerrors.FromError(err)
+				reason := remote.Reason
+				if reason == "" {
+					code := native.Code()
+					switch {
+					case code == codes.Canceled:
+						reason = "CLIENT_CANCELED"
+					case code <= codes.Unauthenticated:
+						reason = rpccode.Code(code).String()
+					default:
+						reason = "UNKNOWN"
+					}
+				}
+				return int(remote.Code), reason
+			}
+		}
+	}
+	normalized := foundationerrors.Normalize(err)
+	return foundationerrors.Code(normalized), foundationerrors.Reason(normalized)
 }

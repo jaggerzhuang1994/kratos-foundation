@@ -2,9 +2,9 @@ package errors
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/go-kratos/kratos/v2/errors"
 	httpstatus "github.com/go-kratos/kratos/v2/transport/http/status"
@@ -54,6 +54,15 @@ func (e *Error) GRPCStatus() *status.Status {
 	return s
 }
 
+// grpcStatus 读取原始状态。grpc-go 的 status.FromError 会用外层包装文本改写 Message。
+func grpcStatus(err error) *status.Status {
+	var native interface{ GRPCStatus() *status.Status }
+	if stderrors.As(err, &native) {
+		return native.GRPCStatus()
+	}
+	return nil
+}
+
 // FromError 从普通错误、包装链或 gRPC 状态恢复本包错误。
 func FromError(err error) *Error {
 	if err == nil {
@@ -62,10 +71,16 @@ func FromError(err error) *Error {
 	if se := localStatus(err); se != nil {
 		return se
 	}
-	gs, ok := status.FromError(err)
-	if !ok {
+	gs := grpcStatus(err)
+	if gs == nil {
 		return New(errors.UnknownCode, errors.UnknownReason, err.Error())
 	}
+	restored, _ := fromGRPCStatus(gs)
+	return restored
+}
+
+// fromGRPCStatus 同时报告状态是否携带明确的业务错误信息。
+func fromGRPCStatus(gs *status.Status) (*Error, bool) {
 	ret := New(
 		httpstatus.FromGRPCCode(gs.Code()),
 		errors.UnknownReason,
@@ -80,20 +95,15 @@ func FromError(err error) *Error {
 			// 保留远端堆栈供内部日志和后续转发，仅清除响应头。
 			delete(ret.Metadata, mdHTTPHeadersKey)
 			delete(ret.Metadata, mdLegacyHTTPHeaderKey)
-			// UseNumber 保留大整数精度；无效远端 data 不影响原有错误码和 reason。
-			raw := d.Metadata[mdHTTPDataKey]
-			if json.Valid([]byte(raw)) {
-				var data any
-				decoder := json.NewDecoder(strings.NewReader(raw))
-				decoder.UseNumber()
-				if err := decoder.Decode(&data); err == nil {
-					ret = ret.WithHTTPData(data)
-				}
+			// WithHTTPData 保留数字精度；无效远端 data 不影响原有错误码和 reason。
+			raw := json.RawMessage(d.Metadata[mdHTTPDataKey])
+			if json.Valid(raw) {
+				ret = ret.WithHTTPData(raw)
 			}
-			return ret
+			return ret, true
 		}
 	}
-	return ret
+	return ret, false
 }
 
 // restoreUnknownHTTPCode 在标准映射丢失状态码时，从可信范围内的传输元数据恢复原始值。

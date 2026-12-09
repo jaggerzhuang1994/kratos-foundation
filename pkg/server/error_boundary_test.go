@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
@@ -53,7 +54,48 @@ func (l *boundaryLogger) Error(message ...any) {
 	l.fields = nil
 }
 
-func TestNormalizeErrorsRecordsOnlyServerFailure(t *testing.T) {
+func (l *boundaryLogger) Warn(message ...any) {
+	l.entries = append(l.entries, fmt.Sprint(message...)+fmt.Sprint(l.fields...))
+	l.fields = nil
+}
+
+func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
+	cause := errors.New("quota is invalid")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		logged bool
+	}{
+		{name: "foundation", err: foundationerrors.New(422, "VALIDATOR", "invalid").WithCause(cause), logged: true},
+		{name: "legacy wrapped", err: fmt.Errorf("check quota: %w", kratoserrors.New(422, "VALIDATOR", "invalid").WithCause(cause)), logged: true},
+		{name: "remote grpc", err: foundationerrors.New(422, "VALIDATOR", "invalid").GRPCStatus().Err()},
+		{name: "no cause", err: foundationerrors.New(422, "VALIDATOR", "invalid")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &boundaryLogger{}
+			ctx := transport.NewServerContext(t.Context(), boundaryTransport{})
+			next := func(context.Context, any) (any, error) { return nil, tc.err }
+			_, err := normalizeErrors(logger)(next)(ctx, "private request body")
+			if foundationerrors.Message(err) != "invalid" || foundationerrors.Code(err) != 422 {
+				t.Fatalf("unexpected response error: %v", err)
+			}
+			if !tc.logged {
+				if len(logger.entries) != 0 {
+					t.Fatalf("unexpected rejection log: %v", logger.entries)
+				}
+				return
+			}
+			if len(logger.entries) != 1 || logger.context != ctx || !errors.Is(err, cause) {
+				t.Fatalf("missing local cause, request context, or log: %v, %v", err, logger.entries)
+			}
+			if line := logger.entries[0]; !strings.Contains(line, cause.Error()) || strings.Contains(line, "private request body") {
+				t.Fatalf("unexpected cause log: %s", line)
+			}
+		})
+	}
+}
+
+func TestNormalizeErrorsWithoutExplicitCause(t *testing.T) {
 	cause := errors.New("permission store unavailable")
 	for _, tc := range []struct {
 		name       string

@@ -57,6 +57,21 @@ func TestGRPCStatusRoundTripPreservesHTTPCode(t *testing.T) {
 	}
 }
 
+func TestWrappedGRPCErrorRetainsOriginalPublicMessage(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	original := New(422, "VALIDATOR", "invalid").WithReasonCode(42201)
+	wrapped := fmt.Errorf("private relay context: %w", original.GRPCStatus().Err())
+	for _, err := range []error{FromError(wrapped), Normalize(wrapped)} {
+		restored := FromError(err)
+		if restored.Message != "invalid" || restored.Code != 422 || restored.ReasonCode() != 42201 {
+			t.Fatalf("public status changed after wrapping: %v", restored)
+		}
+	}
+	if !strings.Contains(ErrStack(Normalize(wrapped)), "private relay context") {
+		t.Fatal("wrapping context missing from internal diagnostics")
+	}
+}
+
 func TestGRPCStatusWritesV1ReadableErrorContract(t *testing.T) {
 	original := New(409, "ORDER_EXISTS", "order already exists").
 		WithReasonCode(40901).

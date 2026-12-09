@@ -17,9 +17,12 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -248,6 +251,28 @@ func TestAccessLogsUseNormalizedCodeAndReason(t *testing.T) {
 			}
 			if strings.Count(string(data), "code="+tc.code+" reason="+tc.reason+" ") != 2 {
 				t.Fatalf("client and server logs must both include normalized code and reason: %s", data)
+			}
+		})
+	}
+}
+
+func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   transport.Kind
+		err    error
+		code   int
+		reason string
+	}{
+		{"HTTP response with local timeout", transport.KindHTTP, foundationerrors.New(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), 503, "BUSY"},
+		{"HTTP timeout before response", transport.KindHTTP, context.DeadlineExceeded, 504, "DEADLINE_EXCEEDED"},
+		{"gRPC unavailable", transport.KindGRPC, status.Error(codes.Unavailable, "bad connection"), 503, "UNAVAILABLE"},
+		{"gRPC permission denied", transport.KindGRPC, status.Error(codes.PermissionDenied, "denied"), 403, "PERMISSION_DENIED"},
+		{"gRPC cancellation", transport.KindGRPC, status.Error(codes.Canceled, "canceled"), 499, "CLIENT_CANCELED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, reason := requestStatus(tc.err, true, tc.kind); code != tc.code || reason != tc.reason {
+				t.Fatalf("status = %d %s, want %d %s", code, reason, tc.code, tc.reason)
 			}
 		})
 	}

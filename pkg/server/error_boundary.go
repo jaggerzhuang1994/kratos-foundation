@@ -18,28 +18,54 @@ import (
 func normalizeErrors(logger log.Logger) middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
-			reply, err := next(ctx, req)
-			err = foundationerrors.Normalize(err)
+			reply, original := next(ctx, req)
+			err := foundationerrors.FromError(foundationerrors.Normalize(original))
 			// 内层恢复的 panic 已记录过类型、panic 值与堆栈，这里不再重复记录。
-			if err != nil && foundationerrors.Code(err) >= 500 && !errors.Is(err, errRequestPanicked) {
-				summary := err
-				if cause := errors.Unwrap(err); cause != nil {
+			if err == nil {
+				return reply, nil
+			}
+			if errors.Is(err, errRequestPanicked) {
+				return reply, err
+			}
+			if err.Code >= 500 {
+				var summary error = err
+				if cause := err.Unwrap(); cause != nil {
 					summary = cause
 				}
 				requestLogger(logger, ctx).With(
 					"event", "server.request.failed",
-					"code", foundationerrors.Code(err),
-					"reason", foundationerrors.Reason(err),
+					"code", int(err.Code),
+					"reason", err.Reason,
 					"error", summary,
 					// 完整错误链与堆栈随故障日志输出，不依赖 Debug 级别：线上默认 Info 也要能直接定位。
 					"error.detail", kratoslog.Valuer(func(context.Context) any {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
+			} else if cause := localRejectionCause(original); cause != nil {
+				requestLogger(logger, ctx).With(
+					"event", "server.request.failed",
+					"code", int(err.Code),
+					"reason", err.Reason,
+					"error", cause,
+				).Warn("request failed")
 			}
 			return reply, err
 		}
 	}
+}
+
+// localRejectionCause 读取应用返回的结构化错误所带的原因。转发的远端状态本身没有本地 cause。
+func localRejectionCause(err error) error {
+	var local interface {
+		error
+		GetCode() int32
+		Unwrap() error
+	}
+	if errors.As(err, &local) {
+		return local.Unwrap()
+	}
+	return nil
 }
 
 // errRequestPanicked 标记由 panic 恢复出的 500，供外层错误边界识别，避免同一次 panic 记录两条故障日志。

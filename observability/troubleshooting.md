@@ -118,6 +118,7 @@ flowchart TD
 ## 关联客户端调用与队列任务
 
 - 客户端重试时，先按 `trace.id` 和 `operation` 查找 `client.request.completed`，再用客户端 `span.id` 区分同一 trace 内的多次调用。用 `attempt` 查看各次尝试，用带 `attempts` 和 `result` 的最后一条查看整次调用。例如先出现 `code=503`，最后出现 `result=success`，表示客户端重试后成功。
+- 生产排查下游错误时，从 `client.request.completed` 复制 `trace.id`，在源服务找同一 trace 的 `server.request.failed`。本地结构化错误的 cause 在 `error`，服务端故障的完整诊断在 `error.detail`。
 - Queue 存储告警出现时，找到 `queue.storage.retrying`。写回失败携带 `operation`、`task.id` 和任务 trace。按任务 ID 或 trace 关联 `queue.task.execution.finished`，再确认是确认任务（`ack`）、释放任务（`release`）还是归档失败任务（`fail`）出错。
 
 ## 组件告警

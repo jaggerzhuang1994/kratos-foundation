@@ -66,17 +66,50 @@ func (e *Error) WithErrStack(optionalSkip ...int) *Error {
 
 // ErrStack 返回已保存的调用栈和底层原因。
 func (e *Error) ErrStack() string {
+	return e.errStack("")
+}
+
+func (e *Error) errStack(known string) string {
 	if e == nil {
 		return ""
 	}
 	var b strings.Builder
-	if e.Metadata != nil && e.Metadata[mdErrStackKey] != "" {
-		_, _ = fmt.Fprintf(&b, "%s\n", e.Metadata[mdErrStackKey])
+	if stack := e.Metadata[mdErrStackKey]; stack != "" && !strings.Contains(known, stack) {
+		_, _ = fmt.Fprintf(&b, "%s\n", stack)
 	}
 	if e.cause != nil {
-		_, _ = fmt.Fprintf(&b, "Cause by: %s", causeDiagnostics(e.cause, b.String()))
+		_, _ = fmt.Fprintf(&b, "Cause by: %s", causeDiagnostics(e.cause, known+b.String()))
 	}
 	return b.String()
+}
+
+// CapturedStack 返回错误链中已采集或已收到的诊断栈，保留 HTTP 出口的既有语义。
+// 只读取 err_stack，底层 cause 的原文由 ErrStack 在本地诊断时展开。
+func (e *Error) CapturedStack() string {
+	if e == nil {
+		return ""
+	}
+	var captured strings.Builder
+	appendCapturedStack(&captured, e)
+	return captured.String()
+}
+
+func appendCapturedStack(captured *strings.Builder, err error) {
+	stack := storedStack(err)
+	if stack != "" && !strings.Contains(captured.String(), stack) {
+		if captured.Len() != 0 && !strings.HasSuffix(captured.String(), "\n") && !strings.HasPrefix(stack, "\n") {
+			captured.WriteByte('\n')
+		}
+		captured.WriteString(stack)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		appendCapturedStack(captured, wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, cause := range wrapped.Unwrap() {
+			appendCapturedStack(captured, cause)
+		}
+	}
 }
 
 // WithReasonCode 返回携带业务错误码的错误副本。
@@ -215,29 +248,39 @@ func HTTPHeaders(err error) http.Header {
 	return FromError(err).HTTPHeaders()
 }
 
+func storedStack(err error) string {
+	if local, ok := err.(statusError); ok {
+		return local.GetMetadata()[mdErrStackKey]
+	}
+	if remote, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
+		if state := remote.GRPCStatus(); state != nil {
+			for _, detail := range state.Details() {
+				if info, ok := detail.(*errdetails.ErrorInfo); ok {
+					return info.Metadata[mdErrStackKey]
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // causeDiagnostics 展开包装链中的远端诊断，避免普通 %w 包装丢失 gRPC details。
 // 已出现在上层诊断中的内容不再追加，防止透明转发时重复堆叠远端栈。
 func causeDiagnostics(err error, known string) string {
+	if local, ok := err.(*Error); ok {
+		return local.Error() + local.errStack(known)
+	}
 	text := fmt.Sprintf("%+v", err)
 	appendDiagnostic := func(value string) {
 		if value != "" && !strings.Contains(known, value) && !strings.Contains(text, value) {
 			text += "\n" + value
 		}
 	}
-	if local, ok := err.(statusError); ok {
-		appendDiagnostic(local.GetMetadata()[mdErrStackKey])
-	} else if remote, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
-		if state := remote.GRPCStatus(); state != nil {
-			for _, detail := range state.Details() {
-				if info, ok := detail.(*errdetails.ErrorInfo); ok {
-					appendDiagnostic(info.Metadata[mdErrStackKey])
-				}
-			}
-		}
-	}
-	// Foundation 自身的格式器已递归展开 cause，不重复遍历。
-	if _, ok := err.(*Error); ok {
-		return text
+	if stack := storedStack(err); stack != "" && strings.Contains(known, stack) {
+		// 旧版错误的 %+v 已包含其原始栈，保留其余原因文本。
+		text = strings.Replace(text, stack, "", 1)
+	} else {
+		appendDiagnostic(stack)
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok && wrapped.Unwrap() != nil {
 		appendDiagnostic(causeDiagnostics(wrapped.Unwrap(), known+text))
