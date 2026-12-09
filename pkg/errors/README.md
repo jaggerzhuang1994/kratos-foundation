@@ -52,7 +52,7 @@ reasonCode := errors.ReasonCode(err)
 `FromError` 的处理顺序是：
 
 1. 按由外到内的顺序查找明确状态，直接读取本包错误或实现 `GetCode/GetReason/GetMessage/GetMetadata` 的本地错误；
-2. 尝试恢复 gRPC status 及 `ErrorInfo`；
+2. 从原始 gRPC status 恢复公开消息及 `ErrorInfo`。记录本地包装上下文时可保留原始 `err`，或使用 `Normalize` 保留包装错误链。
 3. 其他错误转换为 500/UNKNOWN，并把原错误文本作为诊断消息。
 
 服务端出口使用 `Normalize(err)`，再交给 HTTP/gRPC 编码器。它保留明确结构化错误的 HTTP 状态、reason 和业务码，
@@ -76,6 +76,8 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 
 `PublicMetadata` 只用于公开格式化和构造受限元数据视图；Foundation HTTP Encoder 不使用该视图，而是保留 metadata（`err_stack` 按运行环境剥离），
 并从当前错误状态回填 v1 客户端读取的 `http_data`、`http_header`，兼容只解析 metadata 的旧 HTTP Decoder。回填只修改本次编码副本，不修改错误对象；单数 `http_header` 沿用旧 `map[string]string` JSON，只能保存每个响应头的首值，v2 的复数 `http_headers` 继续保存完整多值。公开网关必须在外部响应出口过滤 `err_stack`、HTTP 状态恢复字段、`http_data`、`http_header` 等内部字段；仍需服务 v1 客户端的内部路由须在过滤前完成兼容转换，并保留其识别业务错误所需的 `reason_code`。
+
+HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。旧 `http_header` 可补齐 `http_headers` 缺少的项。转发保留业务响应头。连接头和旧错误体的编码由每跳传输单独处理，新错误体的长度由当前传输层计算。`Set-Cookie` 仍作为响应头传递。
 
 `WithHTTPData` 面向可 JSON 编码的数据。读取 `HTTPData` 得到独立副本；调用方不应依赖自定义 Go 类型在 JSON 边界后仍保持原具体类型。
 数字以 `json.Number` 保留，避免大整数或高精度小数在快照复制和 HTTP 往返中被 `float64` 舍入；需要计算时由调用方显式转换。
@@ -125,7 +127,7 @@ flowchart LR
 
 ### 诊断出口环境约束
 
-`err_stack` 含构建路径、调用帧以及 cause 原文（gRPC 方向），只在 `env.ExposeDiagnostics()` 为 true 时随响应离开进程。判断在每次编码时进行，本地 `ErrStack`、`%+v` 与服务端日志不受影响。
+`err_stack` 只在 `env.ExposeDiagnostics()` 为 true 时随错误响应发送。HTTP 使用 `CapturedStack()` 保留错误链中已经采集或收到的栈，gRPC 使用 `ErrStack()` 保留栈和 cause 诊断。HTTP 转发从 gRPC 收到的诊断时也会保留其中已有的文本。本地 `ErrStack`、`%+v` 和源服务日志独立于响应出口判断。
 
 | `APP_ENV` | `APP_DEBUG` | HTTP 响应 `metadata.err_stack` | gRPC `ErrorInfo.err_stack` |
 | --- | --- | --- | --- |
@@ -135,7 +137,7 @@ flowchart LR
 | `prod` | 任意 | 不返回 | 不返回 |
 | 非法环境名 | 任意 | 不返回 | 不返回 |
 
-prod 网关即使收到上游非 prod 服务带来的 `err_stack`，HTTP Encoder 也会剥离。环境变量读取顺序与 `env.AppEnv`、`env.AppDebug` 一致，但非法值按拒绝处理而不 panic。
+每跳都按发送端环境执行诊断出口判断。`prod` 即使接收到了其他环境传来的 `err_stack`，HTTP 和 gRPC 出口也会剥离。生产排障通过 `trace.id` 关联客户端访问日志和源服务错误日志。
 
 ```mermaid
 flowchart TD
@@ -151,7 +153,7 @@ flowchart TD
 
 ### 服务间堆栈与网关出口
 
-允许暴露诊断时，`GRPCStatus` 将 `ErrStack()` 的诊断文本写入 `ErrorInfo.Metadata["err_stack"]`；`FromError` 保留收到的堆栈。业务通过 `WithCause(err)` 或 `%w` 包装后，后续发送仍包含远端栈、本地已有栈和 cause 文本。普通转发不主动采集新的调用栈；需要定位新增失败阶段时使用 `WithErrStack`。Go 错误对象及 `errors.Is/As` 身份仅在本进程内有效，网络上传输的是诊断文本。
+HTTP 解码器与 `FromError` 都保留收到的 `err_stack`。业务通过 `WithCause(err)` 或 `%w` 包装后，诊断会沿错误链收集已保存的栈并跳过重复片段。需要定位新增失败阶段时使用 `WithErrStack` 显式采集本地栈。Go 错误对象及 `errors.Is/As` 身份仅在本进程内有效。
 
 v1/v2 gRPC 双向互调共享标准 gRPC status 与 `ErrorInfo`，标准映射状态、reason、`reason_code`、HTTP data 和普通 metadata 均可恢复。v2 额外使用 `http_code` 精确保留 422 等映射为 `Unknown` 的 HTTP 状态；旧 v1 发送端不携带、旧 v1 接收端也不读取该字段，因此只要任一端仍是 v1，非标准 HTTP 状态可能退化为 500，业务判断仍应使用 reason/`reason_code`。响应头不通过 gRPC ErrorInfo 传播。
 

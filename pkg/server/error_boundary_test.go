@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type boundaryLogger struct {
@@ -53,7 +56,94 @@ func (l *boundaryLogger) Error(message ...any) {
 	l.fields = nil
 }
 
-func TestNormalizeErrorsRecordsOnlyServerFailure(t *testing.T) {
+func (l *boundaryLogger) Warn(message ...any) {
+	l.entries = append(l.entries, fmt.Sprint(message...)+fmt.Sprint(l.fields...))
+	l.fields = nil
+}
+
+func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
+	cause := errors.New("quota is invalid")
+	var nilCause *kratoserrors.Error
+	for _, tc := range []struct {
+		name   string
+		err    error
+		logged bool
+	}{
+		{name: "foundation", err: foundationerrors.New(422, "VALIDATOR", "invalid").WithCause(cause), logged: true},
+		{name: "legacy wrapped", err: fmt.Errorf("check quota: %w", kratoserrors.New(422, "VALIDATOR", "invalid").WithCause(cause)), logged: true},
+		{name: "remote grpc", err: foundationerrors.New(422, "VALIDATOR", "invalid").GRPCStatus().Err()},
+		{name: "no cause", err: foundationerrors.New(422, "VALIDATOR", "invalid")},
+		{name: "typed nil cause", err: foundationerrors.New(422, "VALIDATOR", "invalid").WithCause(nilCause)},
+		{name: "typed nil legacy cause", err: kratoserrors.New(422, "VALIDATOR", "invalid").WithCause(nilCause)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &boundaryLogger{}
+			ctx := transport.NewServerContext(t.Context(), boundaryTransport{})
+			next := func(context.Context, any) (any, error) { return nil, tc.err }
+			_, err := normalizeErrors(logger)(next)(ctx, "private request body")
+			if foundationerrors.Message(err) != "invalid" || foundationerrors.Code(err) != 422 {
+				t.Fatalf("unexpected response error: %v", err)
+			}
+			if !tc.logged {
+				if len(logger.entries) != 0 {
+					t.Fatalf("unexpected rejection log: %v", logger.entries)
+				}
+				return
+			}
+			if len(logger.entries) != 1 || logger.context != ctx || !errors.Is(err, cause) {
+				t.Fatalf("missing local cause, request context, or log: %v, %v", err, logger.entries)
+			}
+			if line := logger.entries[0]; !strings.Contains(line, cause.Error()) || strings.Contains(line, "private request body") {
+				t.Fatalf("unexpected cause log: %s", line)
+			}
+		})
+	}
+}
+
+type remoteBoundaryError struct {
+	error
+	state *status.Status
+}
+
+func (e remoteBoundaryError) GRPCStatus() *status.Status { return e.state }
+
+func (e remoteBoundaryError) Unwrap() error { return e.error }
+
+func TestNormalizeErrorsDoesNotDiagnoseCanceledOrRemoteRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "canceled infrastructure call", err: foundationerrors.New(503, "DEPENDENCY", "unavailable").WithCause(context.Canceled), code: 499},
+		{name: "remote status wraps local cause", err: remoteBoundaryError{
+			error: foundationerrors.New(403, "FORBIDDEN", "denied").WithCause(errors.New("inner detail")),
+			state: status.New(codes.PermissionDenied, "denied"),
+		}, code: 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &boundaryLogger{}
+			next := func(context.Context, any) (any, error) { return nil, tc.err }
+			_, err := normalizeErrors(logger)(next)(t.Context(), nil)
+			if foundationerrors.Code(err) != tc.code || len(logger.entries) != 0 {
+				t.Fatalf("error=%v, diagnostic logs=%v", err, logger.entries)
+			}
+		})
+	}
+}
+
+func TestServerFailureWithTypedNilCauseLogsStatusSummary(t *testing.T) {
+	var cause *foundationerrors.Error
+	logger := &boundaryLogger{}
+	original := foundationerrors.New(500, "FAILURE", "internal error").WithCause(cause)
+	next := func(context.Context, any) (any, error) { return nil, original }
+	_, err := normalizeErrors(logger)(next)(t.Context(), nil)
+	if foundationerrors.Code(err) != 500 || len(logger.entries) != 1 || !strings.Contains(logger.entries[0], "error: code=500") {
+		t.Fatalf("error=%v, logs=%v", err, logger.entries)
+	}
+}
+
+func TestNormalizeErrorsWithoutExplicitCause(t *testing.T) {
 	cause := errors.New("permission store unavailable")
 	for _, tc := range []struct {
 		name       string

@@ -16,7 +16,17 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claimedAt time.Time) error {
+// writebackError 保留任务写回失败的定位字段，供 Worker 的错误日志使用。
+type writebackError struct {
+	error
+	operation string
+	taskID    string
+	span      trace.SpanContext
+}
+
+func (e *writebackError) Unwrap() error { return e.error }
+
+func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claimedAt time.Time) (err error) {
 	if reservation.Task == nil || reservation.Token == "" || reservation.Attempts < 1 {
 		return errInvalidReservation
 	}
@@ -42,6 +52,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	}
 	started := time.Now()
 	executionResult := "failure"
+	var operation string
 	// queue 与 task.id 已随 spanCtx 带入。
 	logger := w.log.WithContext(spanCtx).With(
 		"worker", w.config.Name,
@@ -55,6 +66,15 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	}
 	logger.Infow(startedFields...)
 	defer func() {
+		if err != nil {
+			err = &writebackError{
+				error:     err,
+				operation: operation,
+				taskID:    task.ID,
+				span:      span.SpanContext(),
+			}
+			logger = logger.With("operation", operation)
+		}
 		logger.Infow(
 			"event", "queue.task.execution.finished",
 			"msg", "task execution finished",
@@ -115,6 +135,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	if interrupted {
 		// 停机中止不是执行失败：立即释放供其他实例重新领取，不等租约到期，也不按失败退避。
 		executionResult = "stopped"
+		operation = "release"
 		return w.store.Release(operationCtx, reservation, time.Now().UTC())
 	}
 	var executionError ExecutionError
@@ -125,12 +146,13 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		executionError = ExecutionError{Message: errorMessage(detailErr), At: time.Now().UTC()}
 	}
 	result := "success"
-	var err error
 	switch {
 	case handlerErr == nil:
+		operation = "ack"
 		err = w.store.Ack(operationCtx, reservation)
 	case IsPermanent(handlerErr) || reservation.Attempts >= w.retry.MaxAttempts:
 		result = "failed"
+		operation = "fail"
 		reason := "retry_exhausted"
 		if IsPermanent(handlerErr) {
 			reason = "permanent"
@@ -154,6 +176,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		}
 	default:
 		result = "retry"
+		operation = "release"
 		delay := w.retry.MinBackoff
 		for attempt := 1; attempt < reservation.Attempts; attempt++ {
 			delay = nextBackoff(delay, w.retry.MaxBackoff)

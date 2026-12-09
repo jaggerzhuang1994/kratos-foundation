@@ -241,7 +241,7 @@ func (b *builder) newMiddleware(spec clientSpec) ([]middleware.Middleware, error
 		// 开启重试时在重试外层按逻辑调用统计一次（client_calls_*），供告警与 SLO；未开启时与单次尝试相同，不重复记录。
 		callMetrics,
 		// 重试在指标、日志与熔断之前，每次尝试都被单独统计并经过熔断判断。
-		retry.Client(spec.middleware.GetRetry()),
+		retry.Client(spec.middleware.GetRetry(), !spec.middleware.GetLogging().GetDisable()),
 		metricsClient,
 		loggingmiddleware.Client(b.logger, spec.middleware.GetLogging()),
 		circuitbreakermiddleware.Client(spec.middleware.GetCircuitBreaker()),

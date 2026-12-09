@@ -13,6 +13,7 @@ import (
 	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
 
@@ -57,7 +58,7 @@ func durations(config Config) (time.Duration, time.Duration) {
 
 // Client 根据配置创建重试中间件；未启用时返回 nil 便于组装层跳过。
 // 每次尝试都经过其后的指标、日志与熔断中间件，全部尝试共享调用方的截止时间。
-func Client(config Config) middleware.Middleware {
+func Client(config Config, logAttempts bool) middleware.Middleware {
 	if !config.GetEnable() {
 		return nil
 	}
@@ -74,25 +75,38 @@ func Client(config Config) middleware.Middleware {
 			}
 			wait := backoff
 			for attempt := 1; ; attempt++ {
-				reply, err := next(ctx, req)
-				if err == nil || attempt >= attempts || !transient(err) {
-					return reply, err
+				attemptCtx := ctx
+				var write func(final bool)
+				if logAttempts {
+					attemptCtx, write = logging.WithClientAttempt(ctx, attempt)
 				}
-				// 抖动取 [wait/2, wait)，避免多个调用方同时重试。
-				delay := wait/2 + rand.N(wait/2+1)
-				if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
-					return reply, err
+				reply, err := next(attemptCtx, req)
+				willRetry := err != nil && attempt < attempts && transient(err) && waitForRetry(ctx, wait)
+				if write != nil {
+					write(!willRetry)
 				}
-				timer := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
+				if !willRetry {
 					return reply, err
-				case <-timer.C:
 				}
 				wait = min(wait*2, maxBackoff)
 			}
 		}
+	}
+}
+
+func waitForRetry(ctx context.Context, backoff time.Duration) bool {
+	// 抖动取 [backoff/2, backoff)，避免多个调用方同时重试。
+	delay := backoff/2 + rand.N(backoff/2+1)
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+		return false
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

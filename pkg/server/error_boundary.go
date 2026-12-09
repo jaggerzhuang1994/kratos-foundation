@@ -9,6 +9,7 @@ import (
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	stdgrpc "google.golang.org/grpc"
@@ -18,28 +19,60 @@ import (
 func normalizeErrors(logger log.Logger) middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
-			reply, err := next(ctx, req)
-			err = foundationerrors.Normalize(err)
+			reply, original := next(ctx, req)
+			err := foundationerrors.FromError(foundationerrors.Normalize(original))
 			// 内层恢复的 panic 已记录过类型、panic 值与堆栈，这里不再重复记录。
-			if err != nil && foundationerrors.Code(err) >= 500 && !errors.Is(err, errRequestPanicked) {
-				summary := err
-				if cause := errors.Unwrap(err); cause != nil {
+			if err == nil {
+				return reply, nil
+			}
+			if err.Code >= 500 {
+				var summary error = err
+				if cause := err.Unwrap(); !errtree.IsNil(cause) {
+					if errors.Is(cause, errRequestPanicked) {
+						return reply, err
+					}
 					summary = cause
 				}
 				requestLogger(logger, ctx).With(
 					"event", "server.request.failed",
-					"code", foundationerrors.Code(err),
-					"reason", foundationerrors.Reason(err),
+					"code", int(err.Code),
+					"reason", err.Reason,
 					"error", summary,
 					// 完整错误链与堆栈随故障日志输出，不依赖 Debug 级别：线上默认 Info 也要能直接定位。
 					"error.detail", kratoslog.Valuer(func(context.Context) any {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
+			} else if cause := localRejectionCause(original, err.Code); cause != nil {
+				requestLogger(logger, ctx).With(
+					"event", "server.request.failed",
+					"code", int(err.Code),
+					"reason", err.Reason,
+					"error", cause,
+				).Warn("request failed")
 			}
 			return reply, err
 		}
 	}
+}
+
+// localRejectionCause 只读取应用明确返回的拒绝。归一化产生的取消和外层远端状态无需本地诊断。
+func localRejectionCause(err error, code int32) error {
+	source := foundationerrors.FromError(err)
+	if source == nil || source.Code != code || errtree.IsNil(source.Unwrap()) {
+		return nil
+	}
+	var local interface {
+		error
+		GetCode() int32
+		Unwrap() error
+	}
+	if errors.As(err, &local) && local.GetCode() == code {
+		if cause := local.Unwrap(); !errtree.IsNil(cause) {
+			return cause
+		}
+	}
+	return nil
 }
 
 // errRequestPanicked 标记由 panic 恢复出的 500，供外层错误边界识别，避免同一次 panic 记录两条故障日志。

@@ -158,6 +158,111 @@ func TestDecoderReadsV1HTTPErrorContractAndClosesBody(t *testing.T) {
 	}
 }
 
+func TestDecoderRestoresLegacyMetadataAndPrefersExplicitFields(t *testing.T) {
+	const legacy = `"reason":"LEGACY","metadata":{"reason_code":"40901","http_data":"{\"id\":9007199254740993}","http_header":"{\"Retry-After\":\"3\",\"Content-Length\":\"1\"}"}`
+	for _, tc := range []struct {
+		name, fields, data string
+		code               int
+	}{
+		{name: "metadata only", fields: legacy, data: `{"id":9007199254740993}`, code: 40901},
+		{name: "explicit code and null", fields: `"code":0,"data":null,` + legacy, data: `null`, code: 0},
+		{name: "explicit data", fields: `"code":40902,"data":{"field":"name"},` + legacy, data: `{"field":"name"}`, code: 40902},
+		{
+			name:   "null v2 headers",
+			fields: strings.Replace(legacy, `"metadata":{`, `"metadata":{"http_headers":"null",`, 1),
+			data:   `{"id":9007199254740993}`, code: 40901,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			recorder.Header().Set("Content-Length", "1")
+			recorder.WriteHeader(http.StatusConflict)
+			_, _ = recorder.WriteString("{" + tc.fields + "}")
+			upstream := recorder.Result()
+			se := foundationerrors.FromError(Decoder()(t.Context(), upstream))
+			data, err := json.Marshal(se.HTTPData())
+			if err != nil || string(data) != tc.data || se.Code != http.StatusConflict || se.ReasonCode() != tc.code {
+				t.Fatalf("decoded %v data=%s err=%v", se, data, err)
+			}
+			if headers := se.HTTPHeaders(); headers.Get("Retry-After") != "3" || headers.Get("Content-Length") != "" || upstream.Header.Get("Content-Length") != "1" {
+				t.Fatalf("decoded headers=%v, upstream=%v", headers, upstream.Header)
+			}
+		})
+	}
+}
+
+func TestEncoderRecomputesLengthAndKeepsBusinessHeaders(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	recorder.Header().Set("Content-Length", "2")
+	err := foundationerrors.New(422, "VALIDATOR", "invalid").
+		WithHTTPHeaders(http.Header{"Content-Length": {"1"}, "Retry-After": {"3", "5"}})
+	Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), err)
+	var response errResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Header().Get("Content-Length") != "" || strings.Contains(response.Metadata["http_header"], "Content-Length") ||
+		strings.Contains(response.Metadata["http_headers"], "Content-Length") {
+		t.Fatalf("stale response length survived: %+v, body=%s", recorder.Header(), recorder.Body)
+	}
+	if !strings.Contains(response.Metadata["http_header"], `"Retry-After":"3"`) || strings.Join(recorder.Header().Values("Retry-After"), ",") != "3,5" {
+		t.Fatalf("business headers lost: %+v, body=%s", recorder.Header(), recorder.Body)
+	}
+}
+
+func TestForwardedLegacyErrorKeepsBusinessHeadersWithoutTransportHeaders(t *testing.T) {
+	body := `{"message":"invalid","reason":"VALIDATOR","metadata":{"http_header":"{\"content-encoding\":\"gzip\",\"retry-after\":\"3\",\"content-length\":\"99\",\"connection\":\"X-Legacy-Hop\",\"X-Legacy-Hop\":\"legacy\"}"}}`
+	upstream := &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Status:     "422 Unprocessable Entity",
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header: http.Header{
+			"Connection": {"X-Wire-Hop, Keep-Alive"}, "X-Wire-Hop": {"upstream"},
+			"Date": {"old-date"}, "Content-Type": {"application/json"},
+			"Set-Cookie": {"session=synthetic; HttpOnly"}, "Transfer-Encoding": {"chunked"},
+		},
+	}
+	decoded := Decoder()(t.Context(), upstream)
+	se := foundationerrors.FromError(decoded)
+	for _, key := range []string{"Content-Length", "Content-Encoding", "Content-Type", "Connection", "X-Legacy-Hop", "X-Wire-Hop", "Date", "Transfer-Encoding"} {
+		if se.HTTPHeaders().Get(key) != "" || strings.Contains(strings.ToLower(se.Metadata["http_header"]), strings.ToLower(key)) {
+			t.Fatalf("stale %s survives decoding: %v", key, se.HTTPHeaders())
+		}
+	}
+	for _, currentEncoding := range []string{"", "gzip"} {
+		// 当前响应的压缩中间件仍可以设置自己的 Content-Encoding。
+		recorder := httptest.NewRecorder()
+		if currentEncoding != "" {
+			recorder.Header().Set("Content-Encoding", currentEncoding)
+		}
+		Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), decoded)
+		var response errResponse
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Header().Get("Content-Encoding") != currentEncoding || recorder.Header().Get("Retry-After") != "3" ||
+			recorder.Header().Get("Set-Cookie") != "session=synthetic; HttpOnly" || recorder.Header().Get("Date") != "" ||
+			strings.Contains(recorder.Body.String(), "session=synthetic") || strings.Contains(strings.ToLower(recorder.Body.String()), "transfer-encoding") {
+			t.Fatalf("forwarded headers=%v, metadata=%v", recorder.Header(), response.Metadata)
+		}
+	}
+}
+
+func TestEncoderKeepsLegacyErrorDataConsistent(t *testing.T) {
+	err := foundationerrors.New(http.StatusConflict, "CONFLICT", "conflict").
+		WithHTTPData(map[string]string{"field": "latest"}).
+		WithMetadata(map[string]string{"http_data": `{"field":"old"}`})
+	recorder := httptest.NewRecorder()
+	Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), err)
+	var response errResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Metadata["http_data"] != `{"field":"latest"}` {
+		t.Fatalf("legacy payload does not match data: %s", recorder.Body)
+	}
+}
+
 func TestDecoderFallsBackForMalformedBody(t *testing.T) {
 	err := Decoder()(context.Background(), &http.Response{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: io.NopCloser(strings.NewReader("not-json"))})
 	se := foundationerrors.FromError(err)
@@ -256,6 +361,31 @@ func TestEncoderPreservesLegacyExplicitStatuses(t *testing.T) {
 			body := recorder.Body.String()
 			if recorder.Code != code || recorder.Header().Get("Retry-After") != "7" || !strings.Contains(body, `"code":1234`) || !strings.Contains(body, `9007199254740993`) || !strings.Contains(body, `"reason":"LEGACY"`) || !strings.Contains(body, `"reason_code":"1234"`) || !strings.Contains(body, "private-stack") {
 				t.Fatalf("code=%d header=%v body=%s", recorder.Code, recorder.Header(), body)
+			}
+		})
+	}
+}
+
+func TestEncoderHandlesTypedNilCausesInDiagnostics(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
+	var foundationCause *foundationerrors.Error
+	var kratosCause *kratoserrors.Error
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{name: "foundation", cause: foundationCause},
+		{name: "legacy", cause: fmt.Errorf("wrapper: %w", kratosCause)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outer := foundationerrors.New(http.StatusUnprocessableEntity, "VALIDATOR", "invalid").
+				WithMetadata(map[string]string{"err_stack": "origin-frame"}).WithCause(tc.cause)
+			recorder := httptest.NewRecorder()
+			Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), outer)
+			var response errResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil ||
+				recorder.Code != http.StatusUnprocessableEntity || response.Metadata["err_stack"] != "origin-frame" {
+				t.Fatalf("unexpected response: %s, status=%d, err=%v", recorder.Body, recorder.Code, err)
 			}
 		})
 	}

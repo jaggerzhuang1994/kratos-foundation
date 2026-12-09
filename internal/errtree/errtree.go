@@ -1,10 +1,19 @@
-// Package errtree 判断聚合错误树的每个分支是否都满足同一条件。
+// Package errtree 提供错误链检查和聚合错误分支判断。
 //
 // 停机、关闭和重连判断需要区分“全部是取消/关闭”与“取消中混有真实故障”；
 // 本包统一这类判断的遍历语义，避免各领域各写一份并在 nil、空聚合上出现差异。
 package errtree
 
-import "errors"
+import (
+	"errors"
+	"reflect"
+)
+
+// IsNil 报告 err 是否为空，或是否持有带类型的空指针。
+func IsNil(err error) bool {
+	value := reflect.ValueOf(err)
+	return !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil())
+}
 
 // Every 报告 err 的每个分支是否都满足 match。
 //

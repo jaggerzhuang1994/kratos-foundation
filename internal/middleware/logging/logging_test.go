@@ -17,9 +17,12 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -221,6 +224,91 @@ func TestAccessLogsOmitBodiesAndErrorDetails(t *testing.T) {
 		if !strings.Contains(line, " duration=") || strings.Contains(line, " kind=") || strings.Contains(line, " latency=") || !strings.Contains(line, "msg=request completed") {
 			t.Fatalf("access log fields = %s", line)
 		}
+	}
+}
+
+func TestAccessLogsUseNormalizedCodeAndReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   string
+		reason string
+	}{
+		{name: "canceled", err: context.Canceled, code: "499", reason: "CLIENT_CANCELED"},
+		{name: "timeout", err: context.DeadlineExceeded, code: "504", reason: "DEADLINE_EXCEEDED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			for _, wrap := range []middleware.Middleware{Server(logger, nil), Client(logger, nil)} {
+				_, err := wrap(func(context.Context, any) (any, error) { return nil, tc.err })(t.Context(), nil)
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("handler error = %v, want %v", err, tc.err)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(string(data), "code="+tc.code+" reason="+tc.reason+" ") != 2 {
+				t.Fatalf("client and server logs must both include normalized code and reason: %s", data)
+			}
+		})
+	}
+}
+
+func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   transport.Kind
+		err    error
+		code   int
+		reason string
+	}{
+		{"HTTP response with local timeout", transport.KindHTTP, foundationerrors.New(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), 503, "BUSY"},
+		{"HTTP timeout before response", transport.KindHTTP, context.DeadlineExceeded, 504, "DEADLINE_EXCEEDED"},
+		{"gRPC unavailable", transport.KindGRPC, status.Error(codes.Unavailable, "bad connection"), 503, "UNAVAILABLE"},
+		{"gRPC permission denied", transport.KindGRPC, status.Error(codes.PermissionDenied, "denied"), 403, "PERMISSION_DENIED"},
+		{"gRPC cancellation", transport.KindGRPC, status.Error(codes.Canceled, "canceled"), 499, "CLIENT_CANCELED"},
+		{"gRPC invalid business code", transport.KindGRPC, foundationerrors.New(0, "INVALID", "internal"), 500, "UNKNOWN"},
+		{"gRPC success status attached to error", transport.KindGRPC, foundationerrors.New(200, "INVALID", "internal"), 500, "UNKNOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, reason := requestStatus(tc.err, true, tc.kind); code != tc.code || reason != tc.reason {
+				t.Fatalf("status = %d %s, want %d %s", code, reason, tc.code, tc.reason)
+			}
+		})
+	}
+}
+
+func TestClientAttemptCompletionBelongsToCurrentCall(t *testing.T) {
+	logger, path := newTestLogger(t)
+	ctx, complete := WithClientAttempt(t.Context(), 2)
+	ctx = transport.NewClientContext(ctx, &testGRPCTransport{operation: "/test/Outer"})
+	client := Client(logger, nil)
+	inner := client(func(context.Context, any) (any, error) { return "reply", nil })
+	outer := client(func(ctx context.Context, req any) (any, error) {
+		ctx = transport.NewClientContext(ctx, &testGRPCTransport{operation: "/test/Inner"})
+		return inner(ctx, req)
+	})
+	if reply, err := outer(ctx, nil); reply != "reply" || err != nil {
+		t.Fatalf("reply=%v error=%v", reply, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(data)
+	if !strings.Contains(line, "operation=/test/Inner ") || !strings.Contains(line, "attempt=1 attempts=1 result=success") || strings.Contains(line, "operation=/test/Outer ") {
+		t.Fatalf("only the nested call should have logged a result: %s", line)
+	}
+	complete(true)
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = string(data[len(line):])
+	if !strings.Contains(line, "operation=/test/Outer ") || !strings.Contains(line, "attempt=2 attempts=2 result=success") {
+		t.Fatalf("missing the outer call's final attempt: %s", line)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	nethttp "net/http"
+	"strings"
 
 	kratosjson "github.com/go-kratos/kratos/v2/encoding/json"
 	kratoshttp "github.com/go-kratos/kratos/v2/transport/http"
@@ -44,7 +45,8 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 		if se == nil {
 			se = errors.New(nethttp.StatusInternalServerError, "UNKNOWN", nethttp.StatusText(nethttp.StatusInternalServerError))
 		}
-		for k, vv := range se.HTTPHeaders() {
+		headers := errorResponseHeaders(se, nil)
+		for k, vv := range headers {
 			for _, v := range vv {
 				w.Header().Add(k, v)
 			}
@@ -61,7 +63,7 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 			Message:  se.Message,
 			Data:     httpData,
 			Reason:   se.Reason,
-			Metadata: compatibilityMetadata(se, httpData),
+			Metadata: compatibilityMetadata(se, httpData, headers),
 		}
 
 		statusCode := int(se.Code)
@@ -69,6 +71,12 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 		if statusCode < 100 || statusCode > 599 || marshalErr != nil {
 			body = []byte(internalServerErrorBody)
 			statusCode = nethttp.StatusInternalServerError
+		}
+		// 响应体已重编码，长度由当前传输层计算。
+		for key := range w.Header() {
+			if strings.EqualFold(key, "Content-Length") {
+				delete(w.Header(), key)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(statusCode)
@@ -79,36 +87,84 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 const (
 	legacyHTTPDataMetadataKey   = "http_data"
 	legacyHTTPHeaderMetadataKey = "http_header"
+	httpHeadersMetadataKey      = "http_headers"
 	errStackMetadataKey         = "err_stack"
 )
 
-// compatibilityMetadata 保留内部元数据（诊断堆栈受运行环境约束），并为只解析 metadata 的 v1 HTTP 客户端
-// 回填 data 和响应头。返回独立副本，避免编码过程修改业务错误。
-func compatibilityMetadata(se *errors.Error, httpData any) map[string]string {
+// errorResponseHeaders 合并可转发的业务头，旧 http_header 只补齐多值表示中缺失的项。
+func errorResponseHeaders(se *errors.Error, received nethttp.Header) nethttp.Header {
+	headers := make(nethttp.Header)
+	mergeResponseHeaders(headers, se.HTTPHeaders())
+	var legacy map[string]string
+	if json.Unmarshal([]byte(se.Metadata[legacyHTTPHeaderMetadataKey]), &legacy) == nil {
+		for key, value := range legacy {
+			if len(headers.Values(key)) == 0 {
+				headers.Set(key, value)
+			}
+		}
+	}
+	mergeResponseHeaders(headers, received)
+	stripTransportHeaders(headers)
+	return headers
+}
+
+func mergeResponseHeaders(headers, source nethttp.Header) {
+	for key, values := range source {
+		canonical := nethttp.CanonicalHeaderKey(key)
+		headers[canonical] = append(headers[canonical], values...)
+	}
+}
+
+// stripTransportHeaders 去除上一跳的连接状态和原响应体描述，业务头可以随错误继续转发。
+func stripTransportHeaders(headers nethttp.Header) {
+	for _, value := range append(headers.Values("Connection"), headers.Values("Proxy-Connection")...) {
+		for _, name := range strings.Split(value, ",") {
+			headers.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range []string{
+		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+		"Content-Length", "Content-Type", "Content-Encoding", "Date", "Server",
+	} {
+		headers.Del(name)
+	}
+}
+
+// compatibilityMetadata 保留诊断和旧版响应所需的元数据。重建响应头快照，避免继续传播旧响应体的长度和编码。
+func compatibilityMetadata(se *errors.Error, httpData any, headers nethttp.Header) map[string]string {
 	metadata := maps.Clone(se.Metadata)
 	if metadata == nil {
 		metadata = make(map[string]string, 2)
 	}
-	// 堆栈含构建路径，仅在 env.ExposeDiagnostics 允许时返回，prod 一律剥离。
-	if !env.ExposeDiagnostics() {
-		delete(metadata, errStackMetadataKey)
+	delete(metadata, errStackMetadataKey)
+	if env.ExposeDiagnostics() {
+		if stack := se.CapturedStack(); stack != "" {
+			metadata[errStackMetadataKey] = stack
+		}
 	}
-	if _, exists := metadata[legacyHTTPDataMetadataKey]; !exists && httpData != nil {
+	if httpData != nil {
 		if encoded, err := json.Marshal(httpData); err == nil {
 			metadata[legacyHTTPDataMetadataKey] = string(encoded)
 		}
 	}
-	if _, exists := metadata[legacyHTTPHeaderMetadataKey]; !exists {
-		if headers := se.HTTPHeaders(); len(headers) > 0 {
-			// 旧 http_header 契约只支持单值；完整多值仍保留在 v2 的 http_headers 中。
-			legacyHeaders := make(map[string]string, len(headers))
-			for key := range headers {
-				legacyHeaders[key] = headers.Get(key)
-			}
-			if encoded, err := json.Marshal(legacyHeaders); err == nil {
-				metadata[legacyHTTPHeaderMetadataKey] = string(encoded)
+	delete(metadata, legacyHTTPHeaderMetadataKey)
+	delete(metadata, httpHeadersMetadataKey)
+	// Set-Cookie 仍可作为响应头发送，JSON 正文不镜像 cookie。
+	headers = headers.Clone()
+	headers.Del("Set-Cookie")
+	if len(headers) > 0 {
+		multi, _ := json.Marshal(headers)
+		metadata[httpHeadersMetadataKey] = string(multi)
+		// v1 读取单值头，v2 仍保留完整的多值响应头。
+		legacy := make(map[string]string, len(headers))
+		for key, values := range headers {
+			if len(values) > 0 {
+				legacy[key] = values[0]
 			}
 		}
+		single, _ := json.Marshal(legacy)
+		metadata[legacyHTTPHeaderMetadataKey] = string(single)
 	}
 	return metadata
 }
@@ -119,7 +175,7 @@ const maxErrorBodySize = 1 << 20
 
 // Decoder 返回标准 HTTP 客户端错误解码器；非成功响应最多读取 1 MiB + 1 字节并关闭响应体。
 func Decoder() kratoshttp.DecodeErrorFunc {
-	return func(ctx context.Context, res *nethttp.Response) error {
+	return func(_ context.Context, res *nethttp.Response) error {
 		if res.StatusCode >= 200 && res.StatusCode <= 299 {
 			return nil
 		}
@@ -132,19 +188,40 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 				WithCause(fmt.Errorf("http error response body exceeds %d bytes", maxErrorBodySize))
 		}
 		if err == nil {
-			// data 先保留原始 JSON，再由 WithHTTPData 构造精确保留数字的快照。
-			errRsp := &errResponse{Data: new(json.RawMessage)}
-			if err = json.Unmarshal(data, errRsp); err == nil {
-				se := errors.New(res.StatusCode, errRsp.Reason, errRsp.Message).
-					WithMetadata(errRsp.Metadata).
-					WithReasonCode(errRsp.Code).
-					WithHTTPHeaders(res.Header)
-				if errRsp.Data != nil {
-					se = se.WithHTTPData(errRsp.Data)
-				}
-				return se
+			var decoded *errors.Error
+			decoded, err = decodeErrorResponse(res, data)
+			if err == nil {
+				return decoded
 			}
 		}
 		return errors.New(res.StatusCode, "", res.Status).WithCause(err)
 	}
+}
+
+func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, error) {
+	var wire struct {
+		Code     *int              `json:"code"`
+		Message  string            `json:"message"`
+		Data     json.RawMessage   `json:"data"`
+		Reason   string            `json:"reason"`
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return nil, err
+	}
+	se := errors.New(res.StatusCode, wire.Reason, wire.Message).WithMetadata(wire.Metadata)
+	// 仅当顶层字段缺失时读旧字段，显式的 0 和 null 保持原义。
+	if wire.Code != nil {
+		se = se.WithReasonCode(*wire.Code)
+	}
+	if len(wire.Data) == 0 {
+		wire.Data = json.RawMessage(wire.Metadata[legacyHTTPDataMetadataKey])
+	}
+	if json.Valid(wire.Data) {
+		se = se.WithHTTPData(wire.Data)
+	}
+	headers := errorResponseHeaders(se, res.Header)
+	delete(se.Metadata, legacyHTTPHeaderMetadataKey)
+	delete(se.Metadata, httpHeadersMetadataKey)
+	return se.WithHTTPHeaders(headers), nil
 }

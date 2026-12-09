@@ -11,6 +11,8 @@ import (
 
 	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -71,7 +73,7 @@ func TestRetryReplaysOnlySafeCalls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var calls []time.Time
-				_, err := Client(config)(failing(10, tc.err, &calls))(tc.ctx, nil)
+				_, err := Client(config, false)(failing(10, tc.err, &calls))(tc.ctx, nil)
 				if len(calls) != tc.calls || !errors.Is(err, tc.err) && !kratoserrors.Is(err, tc.err) {
 					t.Fatalf("calls=%d err=%v, want %d calls", len(calls), err, tc.calls)
 				}
@@ -85,7 +87,7 @@ func TestRetryBackoffAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := &config_pb.Middleware_Retry{Enable: proto.Bool(true), MaxAttempts: proto.Int32(5), Backoff: durationpb.New(100 * time.Millisecond), MaxBackoff: durationpb.New(250 * time.Millisecond)}
 		var calls []time.Time
-		reply, err := Client(config)(failing(4, unavailable, &calls))(httpContext(http.MethodGet), nil)
+		reply, err := Client(config, false)(failing(4, unavailable, &calls))(httpContext(http.MethodGet), nil)
 		if err != nil || reply != "ok" || len(calls) != 5 {
 			t.Fatalf("reply=%v err=%v calls=%d", reply, err, len(calls))
 		}
@@ -105,14 +107,57 @@ func TestRetryRespectsDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(httpContext(http.MethodGet), 200*time.Millisecond)
 		defer cancel()
 		var calls []time.Time
-		if _, err := Client(config)(failing(10, unavailable, &calls))(ctx, nil); !kratoserrors.Is(err, unavailable) || len(calls) != 1 {
+		if _, err := Client(config, false)(failing(10, unavailable, &calls))(ctx, nil); !kratoserrors.Is(err, unavailable) || len(calls) != 1 {
 			t.Fatalf("calls=%d err=%v", len(calls), err)
 		}
 	})
 }
 
+type attemptLogger struct {
+	log.Logger
+	events [][]any
+}
+
+func (l *attemptLogger) With(...any) log.Logger                 { return l }
+func (l *attemptLogger) WithContext(context.Context) log.Logger { return l }
+func (l *attemptLogger) Infow(fields ...any)                    { l.events = append(l.events, fields) }
+
+func TestRetryLogsFinalAttemptWhenBackoffIsCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := &config_pb.Middleware_Retry{
+			Enable:  proto.Bool(true),
+			Backoff: durationpb.New(time.Second),
+		}
+		logger := &attemptLogger{}
+		var calls []time.Time
+		run := Client(config, true)(logging.Client(logger, nil)(failing(10, unavailable, &calls)))
+		ctx, cancel := context.WithCancel(httpContext(http.MethodGet))
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := run(ctx, nil)
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, unavailable) || len(calls) != 1 {
+			t.Fatalf("calls=%d err=%v, want one attempt and the original error", len(calls), err)
+		}
+		if len(logger.events) != 1 {
+			t.Fatalf("access events = %v, want one", logger.events)
+		}
+		fields := make(map[any]any)
+		for index := 0; index+1 < len(logger.events[0]); index += 2 {
+			fields[logger.events[0][index]] = logger.events[0][index+1]
+		}
+		if fields["code"] != 503 || fields["attempt"] != 1 || fields["attempts"] != 1 || fields["result"] != "failure" {
+			t.Fatalf("final attempt fields = %v", fields)
+		}
+	})
+}
+
 func TestRetryValidateAndDisabled(t *testing.T) {
-	if Client(nil) != nil || Client(&config_pb.Middleware_Retry{}) != nil {
+	if Client(nil, false) != nil || Client(&config_pb.Middleware_Retry{}, true) != nil {
 		t.Fatal("disabled retry built a middleware")
 	}
 	for config, want := range map[*config_pb.Middleware_Retry]string{

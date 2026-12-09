@@ -6,7 +6,6 @@ import (
 	stderrors "errors"
 	"net/http"
 
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -99,17 +98,9 @@ func Normalize(err error) error {
 	if stderrors.As(err, &tooLarge) {
 		return New(http.StatusRequestEntityTooLarge, "REQUEST_BODY_TOO_LARGE", "request body too large").WithCause(err)
 	}
-	if gs, ok := status.FromError(err); ok {
-		se := FromError(err)
-
+	if gs := grpcStatus(err); gs != nil {
+		se, explicit := fromGRPCStatus(gs)
 		// 无结构化详情的服务端状态可能直接包含 driver 原文，不能公开。
-		explicit := false
-		for _, detail := range gs.Details() {
-			if _, ok := detail.(*errdetails.ErrorInfo); ok {
-				explicit = true
-				break
-			}
-		}
 		if explicit {
 			return se.WithCause(err)
 		}

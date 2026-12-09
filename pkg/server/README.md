@@ -622,7 +622,9 @@ flowchart TD
 
 默认 HTTP/gRPC unary 链在 metrics 后、可选访问日志前安装常驻 `errors` 中间件。它调用 `errors.Normalize`：旧结构化错误保留原始 HTTP 状态和业务码，普通未知错误公开返回安全 500；基础设施错误链中的本地取消/超时按 499/504 处理，明确 4xx 仍保留外层语义。
 
-`ERROR event=server.request.failed` 对服务端故障记录一次带请求 context 的诊断；`server.logging.disable=true` 只关闭访问摘要，不关闭该故障日志。传输上下文存在时，故障日志保留 `transport`、`endpoint`、`operation`，并始终记录 `code`、`reason` 和紧凑 `error`，完整错误链 `error.detail`（`%+v`，含堆栈）随故障日志一并输出，不依赖 Debug 级别。服务端与客户端访问摘要分别使用稳定的 `INFO event=server.request.completed` 与 `event=client.request.completed`，字段为 kind/operation/code/reason/latency，不读取请求/响应正文，不输出 cause/stack，只记录操作、状态和耗时；deadline 诊断仅在请求 debug 中展开。业务层应保留错误链，避免重复记录后再返回。SQL 或其他依赖日志仍由各自配置控制。
+服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地结构化拒绝显式带 cause 时用 WARN 记录 `error`，其中只有该原因的摘要。`server.logging.disable=true` 只关闭访问摘要，错误边界日志仍由日志级别配置控制。业务层可直接返回 `WithCause` 包装后的错误，由错误边界统一记录。cause 应只包含可写入内部日志的内容，避免附带请求原值或凭据。
+
+服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要优先记录实际收到的状态，详见 [客户端日志](../client/README.md)。
 
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 
@@ -641,7 +643,10 @@ flowchart TD
     G --> H[Normalize: 保留已知状态或安全兜底]
     H --> I{服务端故障?}
     I -- 是 --> J[ERROR server.request.failed: code reason error error.detail]
-    I -- 否 --> K([返回安全协议错误或成功])
+    I -- 否 --> W{本地拒绝带 cause?}
+    W -- 是 --> X[WARN server.request.failed]
+    W -- 否 --> K([返回安全协议错误或成功])
+    X --> K
     J --> K
     G -. panic .-> L[ERROR server.request.panic.recovered: 类型 panic 值 stack trace.id]
     L --> M([安全 500: 仍记访问摘要与请求指标])

@@ -102,6 +102,8 @@ flowchart TD
 
 HTTP 非 2xx 错误响应体最多接受 **1 MiB**。解码器最多实际读取 1 MiB + 1 字节来判定超限，不依赖 `Content-Length`，同样适用于 chunked 响应。超限后关闭响应体，返回保留上游 HTTP 状态的受控错误；上限内仍按原有 JSON 业务错误契约解码，非 JSON 响应仍回退为 HTTP 状态错误。此限制只作用于错误响应体。
 
+`client.request.completed` 的 `code` 使用实际收到的 HTTP 状态或 gRPC 状态对应的 HTTP 码。收到业务 `reason` 时保留原值。原生 gRPC 状态缺少业务 `reason` 时使用 gRPC 状态名，取消保留 `CLIENT_CANCELED`。本地错误按框架规则归一化。调用方可用 `foundationerrors.FromError(err)` 读取两种协议恢复出的业务字段，原生 gRPC 状态仍可从原始 `err` 读取。
+
 ```mermaid
 flowchart TD
     A([HTTP 客户端收到上游响应]) --> B{状态为 2xx?}
@@ -232,6 +234,7 @@ client:
 - gRPC 只重试 `operations` 列出的方法，未列出即不重试；只列出幂等方法。
 - 全部尝试共享调用方的截止时间（deadline 中间件或上游预算），剩余时间不足以等待下一次退避时直接返回最后一次错误。
 - 重试位于指标、日志与熔断之前：每次尝试都单独计入 `client_requests_*` 并经过熔断判断，熔断打开后停止重试。
+- `client.request.completed` 每次实际尝试记录一次，`attempt` 从 1 开始。最后一次额外记录 `attempts`（实际尝试总数）与 `result=success|failure`（整次调用的返回结果）。单次调用的 `attempt` 和 `attempts` 都为 1。有退避时，确认继续尝试或结束调用后写出该次日志，`duration` 仍是单次尝试的耗时。
 - 开启重试的客户端额外上报按逻辑调用统计的 `client_calls_code_total` / `client_calls_seconds`（标签同 `client_requests_*`）：一次调用无论重试几次只记一次最终结果与含退避的总耗时。前者反映下游健康，后者是调用方实际感受到的失败率；单下游告警按后者判断，重试兜住的失败不告警。
 
 ## gRPC 连接保活
