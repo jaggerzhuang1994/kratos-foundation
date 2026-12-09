@@ -20,7 +20,7 @@ type Status struct {
 	CancellationSource string
 }
 
-// ClientStatus 优先使用传输状态，并在没有响应状态时按本地错误规则分类。
+// ClientStatus 优先使用已交付的响应，接收正文时的取消与超时仍按本地错误分类。
 // receivedHTTPCode 为收到的 HTTP 状态码，0 表示没有可用的响应状态。
 // gRPC 状态也可能由本地协议栈产生，不能单凭状态码判断取消来源。
 func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
@@ -35,16 +35,22 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 	}
 	switch kind {
 	case transport.KindHTTP:
-		if state := localStatus(err); state != nil && validHTTPError(int(state.Code)) {
-			code := int(state.Code)
-			if validHTTPError(receivedHTTPCode) {
-				code = receivedHTTPCode
+		if validHTTPError(receivedHTTPCode) {
+			se := localStatus(err)
+			if se == nil || !se.receivedHTTPStatus {
+				if canceled := normalizeContextError(err); canceled != nil {
+					state := responseStatus(canceled)
+					state.ReceivedHTTPCode = receivedHTTPCode
+					return state
+				}
 			}
-			return Status{
-				HTTPCode:           code,
-				Reason:             state.Reason,
-				ReceivedHTTPCode:   receivedHTTPCode,
-				CancellationSource: state.cancellationSource,
+			if se != nil && validHTTPError(int(se.Code)) {
+				return Status{
+					HTTPCode:           receivedHTTPCode,
+					Reason:             se.Reason,
+					ReceivedHTTPCode:   receivedHTTPCode,
+					CancellationSource: se.cancellationSource,
+				}
 			}
 		}
 	case transport.KindGRPC:

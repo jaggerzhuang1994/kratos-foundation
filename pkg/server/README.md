@@ -624,9 +624,9 @@ flowchart TD
 
 需要区分入口取消和上游取消的网关路由，可以显式返回 `errors.NormalizeGateway` 的结果。可信 gRPC 路由可显式使用 `errors.ForwardGRPCStatus` 转发允许的原生详情。默认路由继续使用上述映射。见 [网关错误](../errors/README.md#网关错误)。
 
-服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地结构化拒绝显式带 cause 时用 WARN 记录 `error`，其中只有该原因的摘要。`server.logging.disable=true` 只关闭访问摘要，错误边界日志仍由日志级别配置控制。业务层可直接返回 `WithCause` 包装后的错误，由错误边界统一记录。cause 应只包含可写入内部日志的内容，避免附带请求原值或凭据。
+服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地结构化拒绝显式带 cause 时用 WARN 记录 `error` 摘要与 `error.detail` 中的因果链。网关翻译后的取消和已交付的远端拒绝沿用访问摘要。`server.logging.disable=true` 只关闭访问摘要，错误边界日志仍由日志级别配置控制。业务层可直接返回 `WithCause` 包装后的错误，由错误边界统一记录。cause 应只包含可写入内部日志的内容，避免附带请求原值或凭据。
 
-服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要优先记录实际收到的状态，详见 [客户端日志](../client/README.md)。
+服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要根据已交付的响应或本地错误记录调用结果。详见 [客户端日志](../client/README.md)。
 
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 

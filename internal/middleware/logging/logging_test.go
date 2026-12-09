@@ -266,7 +266,7 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 		code   int
 		reason string
 	}{
-		{"HTTP response with local timeout", transport.KindHTTP, foundationerrors.New(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), 503, "BUSY"},
+		{"delivered HTTP response with local timeout", transport.KindHTTP, foundationerrors.NewHTTPResponseError(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), 503, "BUSY"},
 		{"HTTP timeout before response", transport.KindHTTP, context.DeadlineExceeded, 504, "DEADLINE_EXCEEDED"},
 		{"gRPC unavailable", transport.KindGRPC, status.Error(codes.Unavailable, "bad connection"), 503, "UNAVAILABLE"},
 		{"gRPC permission denied", transport.KindGRPC, status.Error(codes.PermissionDenied, "denied"), 403, "PERMISSION_DENIED"},
@@ -283,25 +283,39 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 	}
 }
 
-func TestClientLogsIncompleteHTTPSuccessAsFailure(t *testing.T) {
-	logger, path := newTestLogger(t)
-	ctx := transport.NewClientContext(t.Context(), &testHTTPTransport{})
-	ctx = foundationhttp.TrackResponseStatus(ctx, false)
-	_, err := Client(logger, nil)(func(ctx context.Context, _ any) (any, error) {
-		foundationhttp.RecordResponseStatus(ctx, http.StatusOK)
-		return nil, io.ErrUnexpectedEOF
-	})(ctx, nil)
-	if !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("handler error changed: %v", err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"code=500 ", "reason=UNKNOWN ", "http.status_code=200 ", "result=failure"} {
-		if !strings.Contains(string(data), field) {
-			t.Fatalf("missing %q in access log: %s", field, data)
-		}
+func TestClientLogsIncompleteHTTPResponseAsFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wireCode int
+		err      error
+		fields   []string
+	}{
+		{name: "success headers", wireCode: http.StatusOK, err: io.ErrUnexpectedEOF,
+			fields: []string{"code=500 ", "reason=UNKNOWN ", "http.status_code=200 ", "result=failure"}},
+		{name: "error headers and read timeout", wireCode: 499, err: foundationerrors.New(499, "", "closed").WithCause(context.DeadlineExceeded),
+			fields: []string{"code=504 ", "reason=DEADLINE_EXCEEDED ", "http.status_code=499 ", "result=failure"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			ctx := transport.NewClientContext(t.Context(), &testHTTPTransport{})
+			ctx = foundationhttp.TrackResponseStatus(ctx, false)
+			_, err := Client(logger, nil)(func(ctx context.Context, _ any) (any, error) {
+				foundationhttp.RecordResponseStatus(ctx, tc.wireCode)
+				return nil, tc.err
+			})(ctx, nil)
+			if err != tc.err {
+				t.Fatalf("handler error changed: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range tc.fields {
+				if !strings.Contains(string(data), field) {
+					t.Fatalf("missing %q in access log: %s", field, data)
+				}
+			}
+		})
 	}
 }
 

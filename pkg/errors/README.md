@@ -75,11 +75,11 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 
 客户端保留原始错误。使用 `FromError(err)` 读取业务字段，或用 `GRPCStatus(err)` 读取原生 gRPC 状态及详情。客户端访问日志、指标和重试共用 `ClientStatus` 的分类规则，各自保持原有的输出格式和重试约束。
 
-网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器在读完并解析错误正文后标记业务错误已交付，只收到响应头时仍可读取 HTTP 状态。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
+网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器读完错误正文后会标记响应已交付，`HTTPResponseReceived(err)` 可以读取这一事实。完整的非 JSON 响应保留 HTTP 状态，正文读取中断时，原始响应头状态仍可用于观测。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
 
 - 已交付的业务错误保留公开状态和字段。在上游响应前，入口取消映射为 499，入口或出站预算耗尽映射为 504。
 - 入口仍然有效且确认上游取消时，网关返回 502 / `UPSTREAM_CANCELED`。网关主动取消出站调用且未收到响应时返回 502 / `OUTBOUND_CANCELED`。没有可靠来源时沿用默认映射。日志可通过 `cancellation.source` 查看 `caller`、`upstream`、`outbound` 或 `unknown`。
-- 可信 gRPC→gRPC 路由可返回 `ForwardGRPCStatus(err, &errdetails.ErrorInfo{}, &errdetails.BadRequest{})`。gRPC 出口保留原生 code 和允许的详情类型。调用方须选择可公开的原始消息与详情。生产出口依据公开 `ErrorInfo.reason` 保留原始消息，裸状态沿用默认出口的公开消息规则。生产出口还剥离 `DebugInfo`、`err_stack` 和未知 wire 字段，并过滤包含诊断或不透明 `Any` 的复合详情。这种错误经 HTTP 转发时，使用过滤结果和原有 HTTP 错误结构。
+- 可信 gRPC→gRPC 路由可返回 `ForwardGRPCStatus(err, &errdetails.ErrorInfo{}, &errdetails.BadRequest{})`。gRPC 出口保留原生 code 和允许的详情类型。调用方须选择可公开的原始消息与详情。生产出口依据公开 `ErrorInfo.reason` 保留原始消息，裸状态沿用默认出口的公开消息规则。生产出口还剥离 `DebugInfo`、`err_stack` 和未知 wire 字段，并过滤包含诊断或不透明 `Any` 的复合详情。这种错误经 HTTP 转发时，使用过滤结果和原有 HTTP 错误结构。生产环境的错误文本也使用过滤后的消息，原始状态仍在内部 cause 链中。
 
 以下内部字段不会出现在 `PublicMetadata` 中：错误栈、业务原因码、HTTP 状态恢复字段、HTTP data、HTTP header
 和参数校验详情。不要把秘密、凭据或只供日志使用的内部信息放入普通 metadata。
@@ -87,7 +87,7 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 `PublicMetadata` 只用于公开格式化和构造受限元数据视图；Foundation HTTP Encoder 不使用该视图，而是保留 metadata（`err_stack` 按运行环境剥离），
 并从当前错误状态回填 v1 客户端读取的 `http_data`、`http_header`，兼容只解析 metadata 的旧 HTTP Decoder。回填只修改本次编码副本，不修改错误对象；单数 `http_header` 沿用旧 `map[string]string` JSON，只能保存每个响应头的首值，v2 的复数 `http_headers` 继续保存完整多值。公开网关必须在外部响应出口过滤 `err_stack`、HTTP 状态恢复字段、`http_data`、`http_header` 等内部字段；仍需服务 v1 客户端的内部路由须在过滤前完成兼容转换，并保留其识别业务错误所需的 `reason_code`。
 
-HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。旧 `http_header` 可补齐 `http_headers` 缺少的项。转发保留业务响应头。连接头和旧错误体的编码由每跳传输单独处理，新错误体的长度由当前传输层计算。`Set-Cookie` 仍作为响应头传递。
+HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。转发保留实际收到的业务响应头。只有实际头缺失时，才可从错误正文的 `http_headers` 或旧 `http_header` 补齐 `Retry-After`。连接头和旧错误体的编码由每跳传输单独处理，新错误体的长度由当前传输层计算。实际收到的 `Set-Cookie` 仍作为响应头传递。
 
 `WithHTTPData` 面向可 JSON 编码的数据。读取 `HTTPData` 得到独立副本；调用方不应依赖自定义 Go 类型在 JSON 边界后仍保持原具体类型。
 数字以 `json.Number` 保留，避免大整数或高精度小数在快照复制和 HTTP 往返中被 `float64` 舍入；需要计算时由调用方显式转换。

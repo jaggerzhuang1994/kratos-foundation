@@ -77,6 +77,31 @@ func TestOuterStructuredErrorWinsOverCause(t *testing.T) {
 	}
 }
 
+func TestLocalRejectionCauseUsesDeclaredSource(t *testing.T) {
+	cause := stderrors.New("invalid input")
+	local := New(422, "INVALID", "invalid").WithCause(cause)
+	legacy := &legacyError{Status: kratoserrors.Status{Code: 422, Reason: "LEGACY"}, cause: cause}
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int32
+		want error
+	}{
+		{name: "local", err: local, code: 422, want: cause},
+		{name: "wrapped legacy", err: fmt.Errorf("validate: %w", legacy), code: 422, want: cause},
+		{name: "different status", err: local, code: 500},
+		{name: "delivered HTTP", err: NewHTTPResponseError(422, "INVALID", "invalid").WithCause(cause), code: 422},
+		{name: "gateway", err: NormalizeGateway(t.Context(), local, UpstreamResult{ResponseReceived: true}), code: 422},
+		{name: "remote gRPC", err: local.GRPCStatus().Err(), code: 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LocalRejectionCause(tc.err, tc.code); got != tc.want {
+				t.Fatalf("local cause = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeUnknownAndContextErrors(t *testing.T) {
 	tests := []struct {
 		name   string

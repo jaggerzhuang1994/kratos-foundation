@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +59,7 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 					}
 				}
 				response, err := handler(ctx, request)
-				if err != nil && ctx.Err() != nil && !hasProtocolStatus(ctx, tr, err) {
+				if err != nil && ctx.Err() != nil && !hasProtocolStatus(tr, err) {
 					return response, clientContextError(tr, ctx.Err())
 				}
 				return response, err
@@ -68,7 +67,7 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 
 			response, err := invoke(ctx, request, operation, store, invokeHandler)
 			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
-				!hasProtocolStatus(ctx, tr, err) {
+				!hasProtocolStatus(tr, err) {
 				return response, clientContextError(tr, err)
 			}
 			return response, err
@@ -77,14 +76,13 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 }
 
 // hasProtocolStatus 保留传输层已经交付的状态，包括 gRPC 库交付的本地状态。
-func hasProtocolStatus(ctx context.Context, tr transport.Transporter, err error) bool {
+func hasProtocolStatus(tr transport.Transporter, err error) bool {
 	if tr == nil {
 		return false
 	}
 	switch tr.Kind() {
 	case transport.KindHTTP:
-		code := foundationhttp.ReceivedStatus(ctx)
-		return code >= http.StatusBadRequest && code <= 599
+		return foundationerrors.HTTPResponseReceived(err)
 	case transport.KindGRPC:
 		state := foundationerrors.GRPCStatus(err)
 		return state != nil && state.Code() != codes.OK

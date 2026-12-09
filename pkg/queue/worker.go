@@ -347,6 +347,13 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 		}
 		if ctx.Err() != nil {
 			// 停止后不再重试存储故障，未确认任务由租约恢复。
+			var writeback *writebackError
+			if errors.As(err, &writeback) {
+				w.writebackLogger(ctx, writeback).Warnw(
+					"event", "queue.storage.failed", "msg", "queue storage failed during shutdown",
+					"queue", w.config.Queue, "worker", w.config.Name, "error", writeback.error,
+				)
+			}
 			return nil
 		}
 		if errors.Is(err, errInvalidReservation) {
@@ -387,8 +394,12 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 func (w *Worker[T]) storageFailureLogger(ctx context.Context, err error) (log.Logger, error) {
 	var writeback *writebackError
 	if errors.As(err, &writeback) {
-		ctx = trace.ContextWithSpanContext(ctx, writeback.span)
-		return w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation), writeback.error
+		return w.writebackLogger(ctx, writeback), writeback.error
 	}
 	return w.log.WithContext(ctx), err
+}
+
+func (w *Worker[T]) writebackLogger(ctx context.Context, writeback *writebackError) log.Logger {
+	ctx = trace.ContextWithSpanContext(ctx, writeback.span)
+	return w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation)
 }
