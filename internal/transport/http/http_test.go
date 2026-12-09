@@ -284,7 +284,11 @@ func TestDecoderFallsBackForMalformedBody(t *testing.T) {
 func TestGatewayDistinguishesPartialHTTPErrorFromDeliveredError(t *testing.T) {
 	ctx := t.Context()
 	body, writer := io.Pipe()
-	defer body.Close()
+	t.Cleanup(func() {
+		if err := body.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	if err := writer.CloseWithError(context.DeadlineExceeded); err != nil {
 		t.Fatal(err)
 	}
