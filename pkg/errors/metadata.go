@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
 )
@@ -95,14 +95,8 @@ func (e *Error) CapturedStack() string {
 	return captured.String()
 }
 
-// isNilCause 兼容旧调用传入的带类型空指针，避免诊断遍历调用其方法。
-func isNilCause(err error) bool {
-	value := reflect.ValueOf(err)
-	return !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil())
-}
-
 func appendCapturedStack(captured *strings.Builder, err error) {
-	if isNilCause(err) {
+	if errtree.IsNil(err) {
 		return
 	}
 	stack := storedStack(err)
@@ -277,7 +271,7 @@ func storedStack(err error) string {
 // causeDiagnostics 展开包装链中的远端诊断，避免普通 %w 包装丢失 gRPC details。
 // 已出现在上层诊断中的内容不再追加，防止透明转发时重复堆叠远端栈。
 func causeDiagnostics(err error, known string) string {
-	if isNilCause(err) {
+	if errtree.IsNil(err) {
 		return ""
 	}
 	if local, ok := err.(*Error); ok {

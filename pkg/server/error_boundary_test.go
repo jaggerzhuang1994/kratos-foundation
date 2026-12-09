@@ -63,6 +63,7 @@ func (l *boundaryLogger) Warn(message ...any) {
 
 func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
 	cause := errors.New("quota is invalid")
+	var nilCause *kratoserrors.Error
 	for _, tc := range []struct {
 		name   string
 		err    error
@@ -72,6 +73,8 @@ func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
 		{name: "legacy wrapped", err: fmt.Errorf("check quota: %w", kratoserrors.New(422, "VALIDATOR", "invalid").WithCause(cause)), logged: true},
 		{name: "remote grpc", err: foundationerrors.New(422, "VALIDATOR", "invalid").GRPCStatus().Err()},
 		{name: "no cause", err: foundationerrors.New(422, "VALIDATOR", "invalid")},
+		{name: "typed nil cause", err: foundationerrors.New(422, "VALIDATOR", "invalid").WithCause(nilCause)},
+		{name: "typed nil legacy cause", err: kratoserrors.New(422, "VALIDATOR", "invalid").WithCause(nilCause)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger := &boundaryLogger{}
@@ -126,6 +129,17 @@ func TestNormalizeErrorsDoesNotDiagnoseCanceledOrRemoteRejections(t *testing.T) 
 				t.Fatalf("error=%v, diagnostic logs=%v", err, logger.entries)
 			}
 		})
+	}
+}
+
+func TestServerFailureWithTypedNilCauseLogsStatusSummary(t *testing.T) {
+	var cause *foundationerrors.Error
+	logger := &boundaryLogger{}
+	original := foundationerrors.New(500, "FAILURE", "internal error").WithCause(cause)
+	next := func(context.Context, any) (any, error) { return nil, original }
+	_, err := normalizeErrors(logger)(next)(t.Context(), nil)
+	if foundationerrors.Code(err) != 500 || len(logger.entries) != 1 || !strings.Contains(logger.entries[0], "error: code=500") {
+		t.Fatalf("error=%v, logs=%v", err, logger.entries)
 	}
 }
 

@@ -20,6 +20,17 @@ func (e canceledAlias) Error() string        { return "alias" }
 func (e canceledAlias) Unwrap() error        { return e.cause }
 func (e canceledAlias) Is(target error) bool { return target == context.Canceled }
 
+type nilPointerError struct{}
+
+func (*nilPointerError) Error() string { return "pointer error" }
+
+func TestIsNil(t *testing.T) {
+	var typedNil *nilPointerError
+	if !IsNil(nil) || !IsNil(typedNil) || IsNil(&nilPointerError{}) || IsNil(errors.New("value")) {
+		t.Fatal("incorrect nil error classification")
+	}
+}
+
 func TestOnly(t *testing.T) {
 	failure := errors.New("failure")
 	tests := []struct {

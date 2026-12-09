@@ -9,6 +9,7 @@ import (
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	stdgrpc "google.golang.org/grpc"
@@ -24,12 +25,12 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 			if err == nil {
 				return reply, nil
 			}
-			if errors.Is(err, errRequestPanicked) {
-				return reply, err
-			}
 			if err.Code >= 500 {
 				var summary error = err
-				if cause := err.Unwrap(); cause != nil {
+				if cause := err.Unwrap(); !errtree.IsNil(cause) {
+					if errors.Is(cause, errRequestPanicked) {
+						return reply, err
+					}
 					summary = cause
 				}
 				requestLogger(logger, ctx).With(
@@ -58,7 +59,7 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 // localRejectionCause 只读取应用明确返回的拒绝。归一化产生的取消和外层远端状态无需本地诊断。
 func localRejectionCause(err error, code int32) error {
 	source := foundationerrors.FromError(err)
-	if source == nil || source.Code != code || source.Unwrap() == nil {
+	if source == nil || source.Code != code || errtree.IsNil(source.Unwrap()) {
 		return nil
 	}
 	var local interface {
@@ -67,7 +68,9 @@ func localRejectionCause(err error, code int32) error {
 		Unwrap() error
 	}
 	if errors.As(err, &local) && local.GetCode() == code {
-		return local.Unwrap()
+		if cause := local.Unwrap(); !errtree.IsNil(cause) {
+			return cause
+		}
 	}
 	return nil
 }
