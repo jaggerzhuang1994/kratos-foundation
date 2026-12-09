@@ -4,6 +4,11 @@
 
 ## 计划中
 
+### 修复
+
+- 请求访问日志统一从归一化错误读取 `code` 和 `reason`。客户端逐次记录 `attempt`，最后一次同时记录 `attempts` 与整次调用的 `result`。
+- Queue 写回失败日志补充任务 ID、写回操作和对应任务的 trace，便于关联退避与任务执行结果。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

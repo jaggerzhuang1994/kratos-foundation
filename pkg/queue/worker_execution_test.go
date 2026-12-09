@@ -328,24 +328,7 @@ func TestErrorMessageTruncatesOnRuneBoundary(t *testing.T) {
 // Handler 内通过 Context 输出的业务日志带同一个 trace.id 与任务定位字段，重试时另带 task.retry。
 func TestExecutionUsesOneTracePerTaskLinkedToProducer(t *testing.T) {
 	obs, exporter := testObservability(t)
-	logPath := filepath.Join(t.TempDir(), "queue.log")
-	logger, cleanup, err := testlog.New(testlog.Config{
-		Level:       kratoslog.LevelDebug,
-		FilterEmpty: true,
-		TimeFormat:  time.RFC3339,
-		Std:         testlog.OutputConfig{Disable: true, Level: kratoslog.LevelDebug},
-		File: testlog.FileConfig{
-			OutputConfig: testlog.OutputConfig{Level: kratoslog.LevelDebug},
-			Path:         logPath,
-			Rotating:     testlog.RotatingConfig{Disable: true},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
-	// 与 bootstrap 相同：trace.id 由 Context 中的 span 求值。
-	logger = logger.With(foundationlog.TraceIDKey, kratostracing.TraceID())
+	logger, logPath := newQueueTraceLogger(t)
 	obs.Logger = logger
 
 	// 一个投递方 span 内连续投递两个任务。
@@ -449,4 +432,27 @@ func TestExecutionUsesOneTracePerTaskLinkedToProducer(t *testing.T) {
 	if !strings.Contains(string(data), "dispatch.trace.id="+producerTrace.String()) || !strings.Contains(string(data), "business log") {
 		t.Fatalf("producer trace or business log missing: %s", data)
 	}
+}
+
+func newQueueTraceLogger(t *testing.T) (foundationlog.Logger, string) {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "queue.log")
+	logger, cleanup, err := testlog.New(testlog.Config{
+		Level:       kratoslog.LevelDebug,
+		FilterEmpty: true,
+		TimeFormat:  time.RFC3339,
+		Std:         testlog.OutputConfig{Disable: true, Level: kratoslog.LevelDebug},
+		File: testlog.FileConfig{
+			OutputConfig: testlog.OutputConfig{Level: kratoslog.LevelDebug},
+			Path:         logPath,
+			Rotating:     testlog.RotatingConfig{Disable: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	// 与 bootstrap 相同：trace.id 由 Context 中的 span 求值。
+	logger = logger.With(foundationlog.TraceIDKey, kratostracing.TraceID(), foundationlog.SpanIDKey, kratostracing.SpanID())
+	return logger, logPath
 }

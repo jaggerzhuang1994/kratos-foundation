@@ -73,6 +73,23 @@ func deadlineFields() []any {
 	}
 }
 
+type clientAttemptKey struct{}
+
+type clientAttempt struct {
+	number int
+	write  func(final bool)
+}
+
+// WithClientAttempt 在一次同步重试尝试内登记访问日志，由重试中间件在确定是否结束调用后写出。
+func WithClientAttempt(ctx context.Context, number int) (context.Context, func(final bool)) {
+	attempt := &clientAttempt{number: number}
+	return context.WithValue(ctx, clientAttemptKey{}, attempt), func(final bool) {
+		if attempt.write != nil {
+			attempt.write(final)
+		}
+	}
+}
+
 // BackgroundHeader 是 HTTP 与 gRPC 共用的框架保留键；只有单个值 1 表示后台周期性调用。
 // 它只把成功的访问摘要降为 Debug，不影响失败日志、指标和链路。
 const BackgroundHeader = "x-foundation-background"
@@ -105,7 +122,16 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					}
 				}
 			}
+			var attempt *clientAttempt
+			if client {
+				attempt, _ = ctx.Value(clientAttemptKey{}).(*clientAttempt)
+				if attempt != nil {
+					// 该记录只属于当前尝试。下游中间件及嵌套调用不继承它。
+					ctx = context.WithValue(ctx, clientAttemptKey{}, (*clientAttempt)(nil))
+				}
+			}
 			reply, err := next(ctx, req)
+			duration := time.Since(started)
 			var operation, kind string
 			if ok {
 				operation = info.Operation()
@@ -115,16 +141,38 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
 				write = logger.WithContext(ctx).Debugw
 			}
-			write(
-				// 事件名带 server/client 前缀，与各领域事件一样可按前缀归类。
-				"event", component+".request.completed",
-				"transport", kind, // grpc/http，与错误边界日志的字段名一致
-				"operation", operation,
-				"code", foundationerrors.Code(foundationerrors.Normalize(err)),
-				"reason", foundationerrors.Reason(err),
-				"duration", time.Since(started),
-				"msg", "request completed",
-			)
+			attemptNumber := 1
+			if attempt != nil {
+				attemptNumber = attempt.number
+			}
+			writeCompleted := func(final bool) {
+				normalized := foundationerrors.Normalize(err)
+				fields := []any{
+					"event", component + ".request.completed",
+					"transport", kind,
+					"operation", operation,
+					"code", foundationerrors.Code(normalized),
+					"reason", foundationerrors.Reason(normalized),
+					"duration", duration,
+					"msg", "request completed",
+				}
+				if client {
+					fields = append(fields, "attempt", attemptNumber)
+					if final {
+						result := "success"
+						if err != nil {
+							result = "failure"
+						}
+						fields = append(fields, "attempts", attemptNumber, "result", result)
+					}
+				}
+				write(fields...)
+			}
+			if attempt != nil {
+				attempt.write = writeCompleted
+			} else {
+				writeCompleted(true)
+			}
 			return reply, err
 		}
 	}

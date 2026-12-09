@@ -16,6 +16,7 @@ import (
 
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	kratosmetadata "github.com/go-kratos/kratos/v2/metadata"
+	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/go-kratos/kratos/v2/registry"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
@@ -990,6 +991,8 @@ func TestBuilderHTTPRetriesIdempotentRequests(t *testing.T) {
 	}))
 	defer server.Close()
 	builder := newTestRealBuilder(t, nil)
+	logger, logs := newRecordingLogger()
+	builder.logger = logger.WithModule("client").With("trace.id", kratostracing.TraceID(), "span.id", kratostracing.SpanID())
 	result, err := builder.build(t.Context(), newClientSpec("retry", &config_pb.ClientOption{
 		Protocol: config_pb.Protocol_HTTP.Enum(), Target: server.URL,
 		Retry: &config_pb.Middleware_Retry{Enable: proto.Bool(true), Backoff: durationpb.New(time.Millisecond), MaxBackoff: durationpb.New(time.Millisecond)},
@@ -998,11 +1001,53 @@ func TestBuilderHTTPRetriesIdempotentRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = result.close() }()
-	if err := result.httpClient.Invoke(t.Context(), nethttp.MethodGet, "/orders/1", nil, &map[string]any{}); err != nil || gets.Load() != 3 {
+	parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+	ctx := trace.ContextWithSpanContext(t.Context(), parent)
+	if err := result.httpClient.Invoke(ctx, nethttp.MethodGet, "/orders/1", nil, &map[string]any{}); err != nil || gets.Load() != 3 {
 		t.Fatalf("GET err=%v attempts=%d", err, gets.Load())
 	}
-	if err := result.httpClient.Invoke(t.Context(), nethttp.MethodPost, "/orders", map[string]any{}, &map[string]any{}); err == nil || posts.Load() != 1 {
+	err = result.httpClient.Invoke(ctx, nethttp.MethodPost, "/orders", map[string]any{}, &map[string]any{})
+	status := foundationerrors.FromError(err)
+	if status == nil || status.Code != 503 || status.Reason != "UNAVAILABLE" || status.Message != "warming up" || posts.Load() != 1 {
 		t.Fatalf("POST err=%v attempts=%d", err, posts.Load())
+	}
+	expected := []map[string]any{
+		{"code": 503, "reason": "UNAVAILABLE", "attempt": 1, "attempts": nil, "result": nil},
+		{"code": 503, "reason": "UNAVAILABLE", "attempt": 2, "attempts": nil, "result": nil},
+		{"code": 200, "attempt": 3, "attempts": 3, "result": "success"},
+		{"code": 503, "reason": "UNAVAILABLE", "attempt": 1, "attempts": 1, "result": "failure"},
+	}
+	for _, fields := range expected {
+		fields["event"] = "client.request.completed"
+		fields["trace.id"] = parent.TraceID().String()
+		if !logs.hasRecord("request completed", fields) {
+			t.Errorf("missing access log with fields %v", fields)
+		}
+	}
+	var accessSpans []string
+	logs.mu.Lock()
+	for _, record := range logs.records {
+		var completed bool
+		var spanID string
+		for index := 0; index+1 < len(record.keyvals); index += 2 {
+			switch record.keyvals[index] {
+			case "event":
+				completed = record.keyvals[index+1] == "client.request.completed"
+			case "span.id":
+				spanID, _ = record.keyvals[index+1].(string)
+			}
+		}
+		if completed {
+			accessSpans = append(accessSpans, spanID)
+		}
+	}
+	logs.mu.Unlock()
+	if len(accessSpans) != len(expected) {
+		t.Fatalf("access logs = %d, want exactly %d for the actual attempts", len(accessSpans), len(expected))
+	}
+	getSpan := accessSpans[0]
+	if getSpan == "" || accessSpans[1] != getSpan || accessSpans[2] != getSpan || accessSpans[3] == getSpan || accessSpans[3] == "" {
+		t.Errorf("GET attempts must share a span distinct from the POST: %v", accessSpans)
 	}
 	// 每次尝试计入 client_requests_*，逻辑调用只在重试外层记一次最终结果。
 	attempts, calls := clientCodeCounts(t, builder, "client_requests_code_total"), clientCodeCounts(t, builder, "client_calls_code_total")

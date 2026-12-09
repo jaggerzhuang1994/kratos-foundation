@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestWorkerLifecycle(t *testing.T) {
@@ -109,6 +112,87 @@ func TestWorkerRetriesTransientStorageErrors(t *testing.T) {
 			t.Fatalf("runtime failures = %v, want %d", runtimeFailures, len(failures))
 		}
 	})
+}
+
+func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
+	for _, tc := range []struct {
+		operation  string
+		handlerErr error
+	}{
+		{operation: "ack"},
+		{operation: "release", handlerErr: errors.New("retry task")},
+		{operation: "fail", handlerErr: Permanent(errors.New("reject task"))},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			obs, _ := testObservability(t)
+			logger, path := newQueueTraceLogger(t)
+			obs.Logger = logger
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				const taskID = "011db826-d143-7890-9123-0123456789ab"
+				reserves, writes := 0, 0
+				var taskSpan trace.SpanContext
+				write := func(ctx context.Context, operation string) error {
+					writes++
+					if operation != tc.operation {
+						t.Errorf("writeback operation = %s, want %s", operation, tc.operation)
+					}
+					taskSpan = trace.SpanContextFromContext(ctx)
+					return errors.New("test store unavailable")
+				}
+				store := &storeStub{
+					reserve: func(context.Context, time.Time, time.Duration) (*Reservation, error) {
+						reserves++
+						if reserves > 1 {
+							cancel()
+							return nil, context.Canceled
+						}
+						return &Reservation{Task: &Task{ID: taskID, MessageVersion: "v1"}, Token: "lease", Attempts: 1}, nil
+					},
+					ack:     func(ctx context.Context, _ *Reservation) error { return write(ctx, "ack") },
+					release: func(ctx context.Context, _ *Reservation, _ time.Time) error { return write(ctx, "release") },
+					fail:    func(ctx context.Context, _ *Reservation, _ string, _ time.Time) error { return write(ctx, "fail") },
+				}
+				worker, err := newWorker[*Task](
+					workerConfig{Name: "w", Queue: "mail"},
+					store,
+					map[string]taskHandler{"v1": func(context.Context, *Task) error { return tc.handlerErr }},
+					obs,
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = worker.Start(ctx); err != nil || writes != 1 || reserves != 2 || !taskSpan.IsValid() {
+					t.Fatalf("worker result = %v, writes=%d reserves=%d span=%v", err, writes, reserves, taskSpan)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := 0
+				for line := range strings.SplitSeq(string(data), "\n") {
+					if !strings.Contains(line, "event=queue.storage.retrying ") {
+						continue
+					}
+					found++
+					for _, field := range []string{
+						"task.id=" + taskID,
+						"operation=" + tc.operation,
+						"trace.id=" + taskSpan.TraceID().String(),
+						"span.id=" + taskSpan.SpanID().String(),
+					} {
+						if !strings.Contains(line, field) {
+							t.Errorf("retry log missing %s: %s", field, line)
+						}
+					}
+				}
+				if found != 1 {
+					t.Fatalf("retry logs = %d, want one: %s", found, data)
+				}
+			})
+		})
+	}
 }
 
 // Store 返回不满足契约的领取结果属于实现缺陷，Worker 退出而不是重试。

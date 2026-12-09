@@ -232,6 +232,7 @@ client:
 - gRPC 只重试 `operations` 列出的方法，未列出即不重试；只列出幂等方法。
 - 全部尝试共享调用方的截止时间（deadline 中间件或上游预算），剩余时间不足以等待下一次退避时直接返回最后一次错误。
 - 重试位于指标、日志与熔断之前：每次尝试都单独计入 `client_requests_*` 并经过熔断判断，熔断打开后停止重试。
+- `client.request.completed` 每次实际尝试记录一次，`attempt` 从 1 开始。最后一次额外记录 `attempts`（实际尝试总数）与 `result=success|failure`（整次调用的返回结果）。单次调用的 `attempt` 和 `attempts` 都为 1。有退避时，确认继续尝试或结束调用后写出该次日志，`duration` 仍是单次尝试的耗时。
 - 开启重试的客户端额外上报按逻辑调用统计的 `client_calls_code_total` / `client_calls_seconds`（标签同 `client_requests_*`）：一次调用无论重试几次只记一次最终结果与含退避的总耗时。前者反映下游健康，后者是调用方实际感受到的失败率；单下游告警按后者判断，重试兜住的失败不告警。
 
 ## gRPC 连接保活

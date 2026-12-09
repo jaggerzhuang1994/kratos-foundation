@@ -14,6 +14,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	internaltelemetry "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -336,7 +337,11 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 		if err == nil && reservation != nil {
 			err = w.execute(execCtx, reservation, now)
 			if err != nil && errtree.Only(err, ErrLeaseLost) {
-				w.log.WithContext(ctx).Warnw("event", "queue.lease.lost", "msg", "task lease lost", "queue", w.config.Queue, "worker", w.config.Name, "task.id", reservation.Task.ID)
+				logger, _ := w.storageFailureLogger(ctx, err)
+				logger.Warnw(
+					"event", "queue.lease.lost", "msg", "task lease lost",
+					"queue", w.config.Queue, "worker", w.config.Name,
+				)
 				err = nil
 			}
 		}
@@ -355,7 +360,12 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 				backoff = nextBackoff(backoff, storageRetryMaxBackoff)
 			}
 			w.telemetry.RecordRuntimeFailure(ctx, w.config.Queue, w.config.Name)
-			w.log.WithContext(ctx).Warnw("event", "queue.storage.retrying", "msg", "queue storage failed; retrying", "queue", w.config.Queue, "worker", w.config.Name, "failures", failures, "retry_after", backoff, "error", err)
+			logger, storageErr := w.storageFailureLogger(ctx, err)
+			logger.Warnw(
+				"event", "queue.storage.retrying", "msg", "queue storage failed; retrying",
+				"queue", w.config.Queue, "worker", w.config.Name,
+				"failures", failures, "retry_after", backoff, "error", storageErr,
+			)
 			if waitBackoff(ctx, backoff) != nil {
 				return nil
 			}
@@ -371,4 +381,14 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 			}
 		}
 	}
+}
+
+// storageFailureLogger 恢复已结束任务的 trace，领取阶段的失败继续使用 Worker 上下文。
+func (w *Worker[T]) storageFailureLogger(ctx context.Context, err error) (log.Logger, error) {
+	var writeback *writebackError
+	if errors.As(err, &writeback) {
+		ctx = trace.ContextWithSpanContext(ctx, writeback.span)
+		return w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation), writeback.error
+	}
+	return w.log.WithContext(ctx), err
 }

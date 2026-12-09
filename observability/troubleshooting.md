@@ -115,6 +115,11 @@ flowchart TD
     N -- 是 --> O([关闭事件并记录根因])
 ```
 
+## 关联客户端调用与队列任务
+
+- 客户端重试时，先按 `trace.id` 和 `operation` 查找 `client.request.completed`，再用客户端 `span.id` 区分同一 trace 内的多次调用。用 `attempt` 查看各次尝试，用带 `attempts` 和 `result` 的最后一条查看整次调用。例如先出现 `code=503`，最后出现 `result=success`，表示客户端重试后成功。
+- Queue 存储告警出现时，找到 `queue.storage.retrying`。写回失败携带 `operation`、`task.id` 和任务 trace。按任务 ID 或 trace 关联 `queue.task.execution.finished`，再确认是确认任务（`ack`）、释放任务（`release`）还是归档失败任务（`fail`）出错。
+
 ## 组件告警
 
 先按 env/cluster/namespace/app 确认目标，再切到 instance 或 pod；组件变量只筛选相应分区。若整个分区 No data，检查组件是否确实被构造、观测开关、是否注入 HTTP 暴露使用的同一 Provider，以及是否已有实际操作和至少两次抓取。最小 HTTP 示例未构造这些组件，不会自动产生它们的指标。
