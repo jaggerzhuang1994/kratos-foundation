@@ -184,7 +184,7 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 		// 以实际读取量判定上限，兼容 chunked 或不可信的 Content-Length。
 		data, err := io.ReadAll(io.LimitReader(res.Body, maxErrorBodySize+1))
 		if len(data) > maxErrorBodySize {
-			return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).
+			return errors.New(res.StatusCode, "", res.Status).
 				WithCause(fmt.Errorf("http error response body exceeds %d bytes", maxErrorBodySize))
 		}
 		if err == nil {
@@ -194,7 +194,7 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 				return decoded
 			}
 		}
-		return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
+		return errors.New(res.StatusCode, "", res.Status).WithCause(err)
 	}
 }
 

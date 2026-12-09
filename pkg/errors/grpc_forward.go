@@ -45,17 +45,6 @@ func NormalizeGRPC(err error) error {
 	return Normalize(err)
 }
 
-func grpcStatusForNormalization(err error) *status.Status {
-	switch native := grpcStatusFrom(err).(type) {
-	case *forwardedGRPCError:
-		return native.native
-	case nil:
-		return nil
-	default:
-		return native.GRPCStatus()
-	}
-}
-
 type forwardedGRPCError struct {
 	native  *status.Status
 	cause   error

@@ -75,11 +75,11 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 
 客户端保留原始错误。使用 `FromError(err)` 读取业务字段，或用 `GRPCStatus(err)` 读取原生 gRPC 状态及详情。客户端访问日志、指标和重试共用 `ClientStatus` 的分类规则，各自保持原有的输出格式和重试约束。
 
-网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器携带已收到的 HTTP 状态。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
+网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器在读完并解析错误正文后标记业务错误已交付，只收到响应头时仍可读取 HTTP 状态。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
 
 - 已交付的业务错误保留公开状态和字段。在上游响应前，入口取消映射为 499，入口或出站预算耗尽映射为 504。
 - 入口仍然有效且确认上游取消时，网关返回 502 / `UPSTREAM_CANCELED`。网关主动取消出站调用且未收到响应时返回 502 / `OUTBOUND_CANCELED`。没有可靠来源时沿用默认映射。日志可通过 `cancellation.source` 查看 `caller`、`upstream`、`outbound` 或 `unknown`。
-- 可信 gRPC→gRPC 路由可返回 `ForwardGRPCStatus(err, &errdetails.ErrorInfo{}, &errdetails.BadRequest{})`。gRPC 出口保留原生 code 和允许的详情类型。调用方须选择可公开的原始消息与详情。生产出口依据公开 `ErrorInfo.reason` 保留原始消息，裸状态沿用默认出口的公开消息规则。生产出口还剥离 `DebugInfo`、`err_stack` 和未知 wire 字段，并过滤包含诊断或不透明 `Any` 的复合详情。HTTP 出口仍使用原有错误结构。
+- 可信 gRPC→gRPC 路由可返回 `ForwardGRPCStatus(err, &errdetails.ErrorInfo{}, &errdetails.BadRequest{})`。gRPC 出口保留原生 code 和允许的详情类型。调用方须选择可公开的原始消息与详情。生产出口依据公开 `ErrorInfo.reason` 保留原始消息，裸状态沿用默认出口的公开消息规则。生产出口还剥离 `DebugInfo`、`err_stack` 和未知 wire 字段，并过滤包含诊断或不透明 `Any` 的复合详情。这种错误经 HTTP 转发时，使用过滤结果和原有 HTTP 错误结构。
 
 以下内部字段不会出现在 `PublicMetadata` 中：错误栈、业务原因码、HTTP 状态恢复字段、HTTP data、HTTP header
 和参数校验详情。不要把秘密、凭据或只供日志使用的内部信息放入普通 metadata。

@@ -98,7 +98,7 @@ func Normalize(err error) error {
 	if stderrors.As(err, &tooLarge) {
 		return New(http.StatusRequestEntityTooLarge, "REQUEST_BODY_TOO_LARGE", "request body too large").WithCause(err)
 	}
-	if gs := grpcStatusForNormalization(err); gs != nil {
+	if gs := GRPCStatus(err); gs != nil {
 		se, explicit := fromGRPCStatus(gs)
 		// 无结构化详情的服务端状态可能直接包含 driver 原文，不能公开。
 		if explicit {

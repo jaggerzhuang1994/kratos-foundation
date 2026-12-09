@@ -18,6 +18,7 @@ import (
 	kratosjson "github.com/go-kratos/kratos/v2/encoding/json"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -280,6 +281,30 @@ func TestDecoderFallsBackForMalformedBody(t *testing.T) {
 	}
 }
 
+func TestGatewayDistinguishesPartialHTTPErrorFromDeliveredError(t *testing.T) {
+	ctx := t.Context()
+	body, writer := io.Pipe()
+	defer body.Close()
+	if err := writer.CloseWithError(context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+	response := &http.Response{StatusCode: 499, Status: "499 Client Closed Request", Body: body}
+	partialErr := Decoder()(ctx, response)
+	if foundationerrors.Code(partialErr) != 499 || !errors.Is(partialErr, context.DeadlineExceeded) {
+		t.Fatalf("partial response lost the received status or read failure: %v", partialErr)
+	}
+	upstream := foundationerrors.UpstreamResult{ContextErr: context.DeadlineExceeded}
+	if gatewayErr := foundationerrors.NormalizeGateway(ctx, partialErr, upstream); foundationerrors.Code(gatewayErr) != 504 {
+		t.Fatalf("partial response masked the outbound deadline: %v", gatewayErr)
+	}
+
+	response.Body = io.NopCloser(strings.NewReader(`{"reason":"CLIENT_CANCELED","message":"Client Closed Request"}`))
+	completeErr := Decoder()(ctx, response)
+	if gatewayErr := foundationerrors.NormalizeGateway(ctx, completeErr, upstream); foundationerrors.Code(gatewayErr) != 502 {
+		t.Fatalf("late deadline masked the complete upstream cancellation: %v", gatewayErr)
+	}
+}
+
 func TestErrorDataRoundTripPreservesLargeNumbers(t *testing.T) {
 	const data = `{"id":9007199254740993,"values":[-9223372036854775808,18446744073709551615,1.234567890123456789]}`
 	recorder := httptest.NewRecorder()
@@ -419,6 +444,28 @@ func TestEncoderPreservesGRPCDiagnosticsOutsideProduction(t *testing.T) {
 	Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), remote)
 	if recorder.Code != 500 || strings.Contains(recorder.Body.String(), "err_stack") || strings.Contains(recorder.Body.String(), "private-") {
 		t.Fatalf("production response leaked diagnostics: %s", recorder.Body.String())
+	}
+}
+
+func TestHTTPEncoderKeepsGRPCForwardingAllowlistOnFallback(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	origin := foundationerrors.New(422, "VALIDATOR", "declared validation message").
+		WithMetadata(map[string]string{"public_info": "synthetic marker"}).
+		WithHTTPData(map[string]string{"field": "order_id"}).
+		GRPCStatus().Err()
+	ctx := httptest.NewRequest(http.MethodGet, "/", nil)
+
+	legacy := httptest.NewRecorder()
+	Encoder()(legacy, ctx, origin)
+	if legacy.Code != 422 || !strings.Contains(legacy.Body.String(), "synthetic marker") {
+		t.Fatalf("ordinary HTTP fallback changed: %d %s", legacy.Code, legacy.Body)
+	}
+
+	filtered := httptest.NewRecorder()
+	Encoder()(filtered, ctx, foundationerrors.ForwardGRPCStatus(origin, &errdetails.BadRequest{}))
+	if filtered.Code != 500 || strings.Contains(filtered.Body.String(), "synthetic marker") ||
+		strings.Contains(filtered.Body.String(), "order_id") || strings.Contains(filtered.Body.String(), "declared validation message") {
+		t.Fatalf("HTTP fallback bypassed gRPC detail filtering: %d %s", filtered.Code, filtered.Body)
 	}
 }
 
