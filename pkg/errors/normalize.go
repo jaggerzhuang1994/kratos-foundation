@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"net/http"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -21,16 +22,14 @@ type statusError interface {
 	GetMetadata() map[string]string
 }
 
-// localStatus 按由外到内的顺序读取语义，避免 cause 中的状态覆盖调用方明确指定的错误。
 func localStatus(err error) *Error {
-	if err == nil {
+	switch se := declaredStatus(err).(type) {
+	case nil:
 		return nil
-	}
-	if se, ok := err.(*Error); ok {
+	case *Error:
 		return se
-	}
-	if se, ok := err.(statusError); ok {
-		converted := New(int(se.GetCode()), se.GetReason(), se.GetMessage()).WithMetadata(se.GetMetadata()).WithCause(err)
+	default:
+		converted := New(int(se.GetCode()), se.GetReason(), se.GetMessage()).WithMetadata(se.GetMetadata()).WithCause(se)
 		// 从原始 JSON 读取数据，避免旧 HttpData 方法将大整数转换为 float64。
 		if raw := converted.Metadata[mdHTTPDataKey]; json.Valid([]byte(raw)) {
 			converted = converted.WithHTTPData(json.RawMessage(raw))
@@ -48,16 +47,26 @@ func localStatus(err error) *Error {
 		delete(converted.Metadata, mdLegacyHTTPHeaderKey)
 		return converted
 	}
+}
+
+// declaredStatus 由外到内选择错误状态，避免 cause 覆盖调用方明确指定的状态。
+func declaredStatus(err error) statusError {
+	if errtree.IsNil(err) {
+		return nil
+	}
+	if se, ok := err.(statusError); ok {
+		return se
+	}
 	// 外层已明确声明 gRPC 状态时，不采用其内部 cause 的业务状态。
 	if _, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
 		return nil
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return localStatus(wrapped.Unwrap())
+		return declaredStatus(wrapped.Unwrap())
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, child := range joined.Unwrap() {
-			if se := localStatus(child); se != nil {
+			if se := declaredStatus(child); se != nil {
 				return se
 			}
 		}
@@ -71,12 +80,9 @@ func Normalize(err error) error {
 		return nil
 	}
 	if se := localStatus(err); se != nil {
-		if se.Code >= 500 && !se.gatewayStatus {
-			if stderrors.Is(err, context.Canceled) {
-				return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
-			}
-			if stderrors.Is(err, context.DeadlineExceeded) {
-				return New(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", "Gateway Timeout").WithCause(err)
+		if se.Code >= 500 && !se.gatewayStatus && !se.receivedHTTPStatus {
+			if canceled := normalizeContextError(err); canceled != nil {
+				return canceled
 			}
 		}
 		if se.Code >= 400 && se.Code <= 599 {
@@ -87,11 +93,8 @@ func Normalize(err error) error {
 		}
 		return unknownError(err)
 	}
-	if stderrors.Is(err, context.Canceled) {
-		return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
-	}
-	if stderrors.Is(err, context.DeadlineExceeded) {
-		return New(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", "Gateway Timeout").WithCause(err)
+	if canceled := normalizeContextError(err); canceled != nil {
+		return canceled
 	}
 	// 业务读取请求体（如 multipart 上传）超过 server.http.request_body 上限。
 	var tooLarge *http.MaxBytesError
@@ -115,6 +118,34 @@ func Normalize(err error) error {
 		}
 	}
 	return unknownError(err)
+}
+
+func normalizeContextError(err error) *Error {
+	switch {
+	case stderrors.Is(err, context.Canceled):
+		return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
+	case stderrors.Is(err, context.DeadlineExceeded):
+		return New(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", "Gateway Timeout").WithCause(err)
+	default:
+		return nil
+	}
+}
+
+// LocalRejectionCause 返回本地结构化错误显式附带的原因。网关翻译和已经交付的远端响应没有本地拒绝原因。
+func LocalRejectionCause(err error, code int32) error {
+	source := declaredStatus(err)
+	if source == nil || source.GetCode() != code {
+		return nil
+	}
+	if se, ok := source.(*Error); ok && (se.gatewayStatus || se.receivedHTTPStatus) {
+		return nil
+	}
+	if wrapped, ok := source.(interface{ Unwrap() error }); ok {
+		if cause := wrapped.Unwrap(); !errtree.IsNil(cause) {
+			return cause
+		}
+	}
+	return nil
 }
 
 // unknownError 仅向调用方返回稳定消息，原始诊断保留在本地因果链。

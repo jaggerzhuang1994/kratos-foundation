@@ -31,7 +31,7 @@ type Error struct {
 	gatewayStatus bool
 	// cancellationSource 仅随本地网关错误传给观测层。
 	cancellationSource string
-	// receivedHTTPStatus 表示 HTTP 客户端已解出完整的错误响应。
+	// receivedHTTPStatus 表示 HTTP 客户端已收到完整的错误响应。
 	receivedHTTPStatus bool
 }
 
@@ -101,11 +101,17 @@ func New(code int, reason, message string) *Error {
 	}
 }
 
-// NewHTTPResponseError 创建从完整 HTTP 错误响应解出的错误，供网关判断业务错误是否已交付。
+// NewHTTPResponseError 创建已完整交付的 HTTP 错误。正文无法解码时也可保留已交付的状态和解码原因。
 func NewHTTPResponseError(code int, reason, message string) *Error {
 	err := New(code, reason, message)
 	err.receivedHTTPStatus = true
 	return err
+}
+
+// HTTPResponseReceived 报告错误来自正文完整交付的 HTTP 响应。
+func HTTPResponseReceived(err error) bool {
+	se, ok := declaredStatus(err).(*Error)
+	return ok && se.receivedHTTPStatus
 }
 
 // Code 返回错误链中的 HTTP 状态码；nil 表示成功。

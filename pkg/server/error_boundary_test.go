@@ -100,6 +100,26 @@ func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
 	}
 }
 
+func TestNormalizeErrorsLogsNestedLocalCause(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	logger, path := newBoundaryTestLogger(t)
+	root := errors.New("invalid subscription pricing input")
+	cause := foundationerrors.New(400, "PRICING", "invalid pricing").WithCause(root)
+	rejected := foundationerrors.New(422, "VALIDATOR", "invalid").WithCause(fmt.Errorf("pricing service: %w", cause))
+	before := logSize(t, path)
+	_, err := normalizeErrors(logger)(func(context.Context, any) (any, error) {
+		return nil, rejected
+	})(t.Context(), nil)
+	if foundationerrors.Code(err) != 422 || !errors.Is(err, root) ||
+		strings.Contains(foundationerrors.Message(err), root.Error()) {
+		t.Fatalf("response changed: %v", err)
+	}
+	logged := logDelta(t, path, before)
+	if strings.Count(logged, "event=server.request.failed ") != 1 || !strings.Contains(logged, root.Error()) {
+		t.Fatalf("missing nested cause in source log: %s", logged)
+	}
+}
+
 type remoteBoundaryError struct {
 	error
 	state *status.Status
@@ -110,12 +130,27 @@ func (e remoteBoundaryError) GRPCStatus() *status.Status { return e.state }
 func (e remoteBoundaryError) Unwrap() error { return e.error }
 
 func TestNormalizeErrorsDoesNotDiagnoseCanceledOrRemoteRejections(t *testing.T) {
+	caller, cancel := context.WithCancel(t.Context())
+	cancel()
+	gatewayCanceled := foundationerrors.NormalizeGateway(caller, context.Canceled, foundationerrors.UpstreamResult{})
+	remote := foundationerrors.New(403, "FORBIDDEN", "denied").GRPCStatus().Err()
+	confirmed := foundationerrors.UpstreamResult{ResponseReceived: true}
+	gatewayRemote := foundationerrors.NormalizeGateway(t.Context(), remote, confirmed)
+	bareRemote := status.Error(codes.PermissionDenied, "denied")
+	gatewayBare := foundationerrors.NormalizeGateway(t.Context(), bareRemote, confirmed)
+	gatewayUnconfirmed := foundationerrors.NormalizeGateway(t.Context(), bareRemote, foundationerrors.UpstreamResult{})
+	httpResponse := foundationerrors.NewHTTPResponseError(403, "FORBIDDEN", "denied").WithCause(errors.New("remote read detail"))
 	for _, tc := range []struct {
 		name string
 		err  error
 		code int
 	}{
 		{name: "canceled infrastructure call", err: foundationerrors.New(503, "DEPENDENCY", "unavailable").WithCause(context.Canceled), code: 499},
+		{name: "gateway caller canceled", err: gatewayCanceled, code: 499},
+		{name: "gateway remote rejection", err: fmt.Errorf("gateway: %w", gatewayRemote), code: 403},
+		{name: "gateway bare remote rejection", err: gatewayBare, code: 403},
+		{name: "gateway unconfirmed bare remote rejection", err: gatewayUnconfirmed, code: 403},
+		{name: "HTTP response with cause", err: httpResponse, code: 403},
 		{name: "remote status wraps local cause", err: remoteBoundaryError{
 			error: foundationerrors.New(403, "FORBIDDEN", "denied").WithCause(errors.New("inner detail")),
 			state: status.New(codes.PermissionDenied, "denied"),

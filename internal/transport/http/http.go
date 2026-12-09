@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"maps"
@@ -45,7 +46,7 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 		if se == nil {
 			se = errors.New(nethttp.StatusInternalServerError, "UNKNOWN", nethttp.StatusText(nethttp.StatusInternalServerError))
 		}
-		headers := errorResponseHeaders(se, nil)
+		headers := errorResponseHeaders(se)
 		for k, vv := range headers {
 			for _, v := range vv {
 				w.Header().Add(k, v)
@@ -92,7 +93,7 @@ const (
 )
 
 // errorResponseHeaders 合并可转发的业务头，旧 http_header 只补齐多值表示中缺失的项。
-func errorResponseHeaders(se *errors.Error, received nethttp.Header) nethttp.Header {
+func errorResponseHeaders(se *errors.Error) nethttp.Header {
 	headers := make(nethttp.Header)
 	mergeResponseHeaders(headers, se.HTTPHeaders())
 	var legacy map[string]string
@@ -103,7 +104,19 @@ func errorResponseHeaders(se *errors.Error, received nethttp.Header) nethttp.Hea
 			}
 		}
 	}
+	stripTransportHeaders(headers)
+	return headers
+}
+
+// receivedErrorHeaders 只从远端错误正文恢复约定的退避提示，已收到的响应头优先。
+func receivedErrorHeaders(se *errors.Error, received nethttp.Header) nethttp.Header {
+	headers := make(nethttp.Header, len(received))
 	mergeResponseHeaders(headers, received)
+	if len(headers.Values("Retry-After")) == 0 {
+		if retryAfter := errorResponseHeaders(se).Values("Retry-After"); len(retryAfter) > 0 {
+			headers["Retry-After"] = retryAfter
+		}
+	}
 	stripTransportHeaders(headers)
 	return headers
 }
@@ -187,14 +200,18 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 			return errors.New(res.StatusCode, "", res.Status).
 				WithCause(fmt.Errorf("http error response body exceeds %d bytes", maxErrorBodySize))
 		}
-		if err == nil {
-			var decoded *errors.Error
-			decoded, err = decodeErrorResponse(res, data)
-			if err == nil {
-				return decoded
+		if err != nil {
+			// 连接生命周期也可中断读体。此时错误表示本地取消，已收到的状态仅供观测。
+			if stderrors.Is(err, context.Canceled) || stderrors.Is(err, context.DeadlineExceeded) {
+				return err
 			}
+			return errors.New(res.StatusCode, "", res.Status).WithCause(err)
 		}
-		return errors.New(res.StatusCode, "", res.Status).WithCause(err)
+		decoded, err := decodeErrorResponse(res, data)
+		if err != nil {
+			return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
+		}
+		return decoded
 	}
 }
 
@@ -223,7 +240,7 @@ func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, err
 	if json.Valid(wire.Data) {
 		se = se.WithHTTPData(wire.Data)
 	}
-	headers := errorResponseHeaders(se, res.Header)
+	headers := receivedErrorHeaders(se, res.Header)
 	delete(se.Metadata, legacyHTTPHeaderMetadataKey)
 	delete(se.Metadata, httpHeadersMetadataKey)
 	return se.WithHTTPHeaders(headers), nil

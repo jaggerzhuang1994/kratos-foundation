@@ -220,8 +220,7 @@ func TestClientRetainsProtocolErrorWhenDeadlineExpires(t *testing.T) {
 		err  error
 	}{
 		{kind: transport.KindGRPC, err: status.Error(codes.Unavailable, "upstream unavailable")},
-		{kind: transport.KindHTTP, err: foundationerrors.New(503, "BUSY", "busy")},
-		{kind: transport.KindHTTP, err: foundationerrors.New(503, "", "503 Service Unavailable").WithCause(context.DeadlineExceeded)},
+		{kind: transport.KindHTTP, err: foundationerrors.NewHTTPResponseError(503, "BUSY", "busy")},
 	} {
 		t.Run(string(tc.kind)+"/"+tc.err.Error(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -247,22 +246,37 @@ func TestClientRetainsProtocolErrorWhenDeadlineExpires(t *testing.T) {
 	}
 }
 
-func TestClientNormalizesDeadlineWhileReadingSuccessfulResponse(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{FallbackTimeout: durationpb.New(time.Second)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx := transport.NewClientContext(t.Context(), &testTransport{kind: transport.KindHTTP, headers: testHeader{}})
-		_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
-			foundationhttp.RecordResponseStatus(ctx, http.StatusOK)
-			<-ctx.Done()
-			return nil, io.ErrUnexpectedEOF
-		})(ctx, nil)
-		if !errors.Is(got, context.DeadlineExceeded) {
-			t.Fatalf("incomplete HTTP response returned %v, want deadline exceeded", got)
-		}
-	})
+func TestClientNormalizesDeadlineWhileReadingHTTPResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wireCode  int
+		readError error
+	}{
+		{name: "success headers", wireCode: http.StatusOK, readError: io.ErrUnexpectedEOF},
+		{name: "error headers", wireCode: 499, readError: foundationerrors.New(499, "", "client closed").WithCause(context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{FallbackTimeout: durationpb.New(time.Second)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := transport.NewClientContext(t.Context(), &testTransport{kind: transport.KindHTTP, headers: testHeader{}})
+				_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
+					foundationhttp.RecordResponseStatus(ctx, tc.wireCode)
+					<-ctx.Done()
+					return nil, tc.readError
+				})(ctx, nil)
+				if got != context.DeadlineExceeded || ctx.Err() != nil {
+					t.Fatalf("incomplete HTTP response returned %v, caller context = %v", got, ctx.Err())
+				}
+				translated := foundationerrors.NormalizeGateway(ctx, got, foundationerrors.UpstreamResult{})
+				if code := foundationerrors.Code(translated); code != http.StatusGatewayTimeout {
+					t.Fatalf("gateway status = %d, want 504", code)
+				}
+			})
+		})
+	}
 }
 
 type testTransport struct {

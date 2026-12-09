@@ -50,6 +50,19 @@ func TestErrorMatchingCauseFormattingAndHelpers(t *testing.T) {
 	}
 }
 
+func TestHTTPResponseReceivedSurvivesWrappingAndCloning(t *testing.T) {
+	received := NewHTTPResponseError(http.StatusBadGateway, "", "upstream failure")
+	wrapped := fmt.Errorf("relay upstream response: %w", received.WithReasonCode(50201))
+	if !HTTPResponseReceived(wrapped) {
+		t.Fatal("complete response marker was lost")
+	}
+	for _, err := range []error{nil, New(http.StatusBadGateway, "", "local failure"), received.GRPCStatus().Err()} {
+		if HTTPResponseReceived(err) {
+			t.Fatalf("unexpected complete HTTP response: %v", err)
+		}
+	}
+}
+
 //go:noinline
 func createStackError() *Error {
 	return New(500, "INTERNAL", "internal").WithErrStack()

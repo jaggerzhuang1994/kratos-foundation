@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
 
@@ -82,6 +84,43 @@ func TestRequestLifetimePreservesWritableBody(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClosingHTTPLifetimeCancelsErrorBodyWithoutChangingCallerContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := foundationhttp.TrackResponseStatus(t.Context(), false)
+		lifetime, closeLifetime := context.WithCancel(t.Context())
+		defer closeLifetime()
+		transport := withRequestLifetime(lifetime, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			body, writer := io.Pipe()
+			context.AfterFunc(request.Context(), func() {
+				if err := writer.CloseWithError(request.Context().Err()); err != nil {
+					t.Error(err)
+				}
+			})
+			return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Body: body}, nil
+		}))
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://upstream.invalid/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeLifetime()
+		err = foundationhttp.Decoder()(ctx, response)
+		if !errors.Is(err, context.Canceled) || ctx.Err() != nil || foundationerrors.HTTPResponseReceived(err) {
+			t.Fatalf("read error=%v caller error=%v", err, ctx.Err())
+		}
+		if statusCode := foundationhttp.ReceivedStatus(ctx); statusCode != http.StatusForbidden {
+			t.Fatalf("observed HTTP status=%d, want 403", statusCode)
+		}
+		if got := foundationerrors.Normalize(err); foundationerrors.Code(got) != 499 ||
+			foundationerrors.Reason(got) != "CLIENT_CANCELED" {
+			t.Fatalf("interrupted response was returned as an upstream rejection: %v", got)
+		}
+	})
 }
 
 // 验证真实 HTTP 网络调用，避免只断言 Close 被调用却没有中断在途请求。

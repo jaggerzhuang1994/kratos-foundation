@@ -592,6 +592,32 @@ func TestBuilderGRPCGatewayCanForwardAllowedNativeDetails(t *testing.T) {
 	}
 }
 
+func TestBuilderGRPCWrappedForwardKeepsProductionMessageFiltered(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("APP_DEBUG", "true")
+	const internalMessage = "synthetic internal diagnostic"
+	wrapError := grpc.UnaryInterceptor(func(
+		ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+	) (any, error) {
+		reply, err := handler(ctx, req)
+		if err != nil {
+			return reply, fmt.Errorf("server interceptor: %w", err)
+		}
+		return reply, nil
+	})
+	call, _, _ := newErrorHopClient(t, config_pb.Protocol_GRPC, func(context.Context) error {
+		return foundationerrors.ForwardGRPCStatus(status.Error(codes.Internal, internalMessage))
+	}, kratosgrpc.Options(wrapError))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got := status.Convert(call(ctx))
+	if got.Code() != codes.Internal ||
+		!strings.Contains(got.Message(), nethttp.StatusText(nethttp.StatusInternalServerError)) ||
+		strings.Contains(got.Message(), internalMessage) {
+		t.Fatalf("production response = %v", got)
+	}
+}
+
 //go:noinline
 func forwardRoundTripError(err error) error {
 	if err == nil {
@@ -610,7 +636,9 @@ func (s errorHopHealthServer) Check(ctx context.Context, _ *healthpb.HealthCheck
 	return nil, s.handle(ctx)
 }
 
-func newErrorHopClient(t *testing.T, protocol config_pb.Protocol, handle func(context.Context) error) (func(context.Context) error, *logRecorder, *logRecorder) {
+func newErrorHopClient(
+	t *testing.T, protocol config_pb.Protocol, handle func(context.Context) error, options ...kratosgrpc.ServerOption,
+) (func(context.Context) error, *logRecorder, *logRecorder) {
 	t.Helper()
 	builder := newTestRealBuilder(t, nil)
 	serverLogger, serverLogs := newRecordingLogger()
@@ -639,7 +667,8 @@ func newErrorHopClient(t *testing.T, protocol config_pb.Protocol, handle func(co
 		}
 		t.Cleanup(func() { _ = listener.Close() })
 		target = "passthrough:///" + listener.Addr().String()
-		spec.GRPC().Option(kratosgrpc.Listener(listener)).Register(func(srv foundationserver.GRPCServer) error {
+		grpcOptions := append([]kratosgrpc.ServerOption{kratosgrpc.Listener(listener)}, options...)
+		spec.GRPC().Option(grpcOptions...).Register(func(srv foundationserver.GRPCServer) error {
 			healthpb.RegisterHealthServer(srv, errorHopHealthServer{handle: handle})
 			return nil
 		})

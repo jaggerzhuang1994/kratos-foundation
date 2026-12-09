@@ -21,8 +21,26 @@ func TestClientStatusUsesProtocolEvidence(t *testing.T) {
 		want     Status
 	}{
 		{name: "successful HTTP response", kind: transport.KindHTTP, received: 201, want: Status{HTTPCode: 201, ReceivedHTTPCode: 201}},
-		{name: "partial HTTP error response", kind: transport.KindHTTP, err: context.DeadlineExceeded, received: 502, want: Status{HTTPCode: 502, GRPCCode: codes.DeadlineExceeded, Reason: "DEADLINE_EXCEEDED", ReceivedHTTPCode: 502}},
-		{name: "HTTP error with timeout cause", kind: transport.KindHTTP, err: New(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), received: 503, want: Status{HTTPCode: 503, Reason: "BUSY", ReceivedHTTPCode: 503}},
+		{
+			name: "partial HTTP error response", kind: transport.KindHTTP,
+			err: New(499, "", "closed").WithCause(context.DeadlineExceeded), received: 499,
+			want: Status{HTTPCode: 504, GRPCCode: codes.DeadlineExceeded, Reason: "DEADLINE_EXCEEDED", ReceivedHTTPCode: 499},
+		},
+		{
+			name: "delivered HTTP error with timeout cause", kind: transport.KindHTTP,
+			err: NewHTTPResponseError(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), received: 503,
+			want: Status{HTTPCode: 503, Reason: "BUSY", ReceivedHTTPCode: 503},
+		},
+		{
+			name: "local service unavailable wraps timeout", kind: transport.KindHTTP,
+			err:  New(503, "DEPENDENCY", "unavailable").WithCause(context.DeadlineExceeded),
+			want: Status{HTTPCode: 504, GRPCCode: codes.DeadlineExceeded, Reason: "DEADLINE_EXCEEDED"},
+		},
+		{
+			name: "local service unavailable wraps cancellation", kind: transport.KindHTTP,
+			err:  New(503, "DEPENDENCY", "unavailable").WithCause(context.Canceled),
+			want: Status{HTTPCode: 499, GRPCCode: codes.Canceled, Reason: "CLIENT_CANCELED"},
+		},
 		{name: "incomplete HTTP success", kind: transport.KindHTTP, err: io.ErrUnexpectedEOF, received: 200, want: Status{HTTPCode: 500, GRPCCode: codes.Internal, Reason: "UNKNOWN", ReceivedHTTPCode: 200}},
 		{name: "no HTTP response", kind: transport.KindHTTP, err: context.Canceled, want: Status{HTTPCode: 499, GRPCCode: codes.Canceled, Reason: "CLIENT_CANCELED"}},
 		{name: "DNS failed before response", kind: transport.KindHTTP, err: &net.DNSError{Err: "no such host", Name: "upstream.invalid"}, want: Status{HTTPCode: 500, GRPCCode: codes.Internal, Reason: "UNKNOWN"}},

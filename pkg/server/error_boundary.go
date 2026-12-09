@@ -52,36 +52,18 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
-			} else if cause := localRejectionCause(original, err.Code); cause != nil {
+			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil {
 				requestLogger(logger, ctx).With(
 					"event", "server.request.failed",
 					"code", int(err.Code),
 					"reason", err.Reason,
 					"error", cause,
+					"error.detail", kratoslog.Valuer(func(context.Context) any { return err.ErrStack() }),
 				).Warn("request failed")
 			}
 			return reply, normalized
 		}
 	}
-}
-
-// localRejectionCause 只读取应用明确返回的拒绝。归一化产生的取消和外层远端状态无需本地诊断。
-func localRejectionCause(err error, code int32) error {
-	source := foundationerrors.FromError(err)
-	if source == nil || source.Code != code || errtree.IsNil(source.Unwrap()) {
-		return nil
-	}
-	var local interface {
-		error
-		GetCode() int32
-		Unwrap() error
-	}
-	if errors.As(err, &local) && local.GetCode() == code {
-		if cause := local.Unwrap(); !errtree.IsNil(cause) {
-			return cause
-		}
-	}
-	return nil
 }
 
 // errRequestPanicked 标记由 panic 恢复出的 500，供外层错误边界识别，避免同一次 panic 记录两条故障日志。

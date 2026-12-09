@@ -51,7 +51,9 @@ type forwardedGRPCError struct {
 	allowed map[protoreflect.FullName]protoreflect.MessageType
 }
 
-func (e *forwardedGRPCError) Error() string { return e.native.Err().Error() }
+// grpc-go 使用外层包装的 Error 文本重建状态消息，普通格式化也须使用已过滤的消息。
+func (e *forwardedGRPCError) Error() string { return e.GRPCStatus().Err().Error() }
+
 func (e *forwardedGRPCError) Unwrap() error { return e.cause }
 
 func (e *forwardedGRPCError) GRPCStatus() *status.Status {

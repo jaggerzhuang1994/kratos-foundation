@@ -134,9 +134,14 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	defer cancel()
 	if interrupted {
 		// 停机中止不是执行失败：立即释放供其他实例重新领取，不等租约到期，也不按失败退避。
-		executionResult = "stopped"
 		operation = "release"
-		return w.store.Release(operationCtx, reservation, time.Now().UTC())
+		if err := w.store.Release(operationCtx, reservation, time.Now().UTC()); err != nil {
+			executionResult = "storage_error"
+			span.SetStatus(codes.Error, executionResult)
+			return err
+		}
+		executionResult = "stopped"
+		return nil
 	}
 	var executionError ExecutionError
 	if handlerErr != nil {

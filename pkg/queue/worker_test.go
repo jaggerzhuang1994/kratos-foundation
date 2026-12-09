@@ -364,6 +364,79 @@ func TestWorkerStopDrainsInFlightTasks(t *testing.T) {
 	})
 }
 
+func TestWorkerLogsWritebackFailureDuringShutdown(t *testing.T) {
+	obs, _ := testObservability(t)
+	logger, path := newQueueTraceLogger(t)
+	obs.Logger = logger
+	const taskID = "011db826-d143-7890-9123-0123456789ab"
+	const storageFailure = "release failed in test store"
+
+	var taskSpan trace.SpanContext
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan struct{})
+		store := &storeStub{
+			reserve: func(context.Context, time.Time, time.Duration) (*Reservation, error) {
+				return &Reservation{Task: &Task{ID: taskID, MessageVersion: "v1"}, Token: "lease", Attempts: 1}, nil
+			},
+			release: func(ctx context.Context, _ *Reservation, _ time.Time) error {
+				taskSpan = trace.SpanContextFromContext(ctx)
+				return errors.New(storageFailure)
+			},
+		}
+		worker, err := newWorker[*Task](
+			workerConfig{Name: "w", Queue: "mail", Timeout: time.Minute, StorageTimeout: time.Second},
+			store,
+			map[string]taskHandler{"v1": func(ctx context.Context, _ *Task) error {
+				close(entered)
+				<-ctx.Done()
+				return ctx.Err()
+			}},
+			obs,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- worker.Start(t.Context()) }()
+		<-entered
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := worker.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !taskSpan.IsValid() {
+		t.Fatal("shutdown did not attempt to release the task under its span")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(data)
+	if strings.Contains(logs, "event=queue.storage.retrying ") || strings.Count(logs, storageFailure) != 1 ||
+		!strings.Contains(logs, "result=storage_error ") {
+		t.Fatalf("shutdown logs = %s", logs)
+	}
+	for line := range strings.SplitSeq(logs, "\n") {
+		if !strings.Contains(line, "event=queue.storage.failed ") {
+			continue
+		}
+		for _, want := range []string{
+			"WARN ", storageFailure, "task.id=" + taskID, "operation=release",
+			"trace.id=" + taskSpan.TraceID().String(), "span.id=" + taskSpan.SpanID().String(),
+		} {
+			if !strings.Contains(line, want) {
+				t.Fatalf("storage log missing %q: %s", want, line)
+			}
+		}
+		return
+	}
+	t.Fatalf("missing storage failure log: %s", logs)
+}
+
 func TestWorkerConfigurationAndErrorClassification(t *testing.T) {
 	obs, _ := testObservability(t)
 	for _, tc := range []struct {

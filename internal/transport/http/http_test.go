@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -249,6 +250,40 @@ func TestForwardedLegacyErrorKeepsBusinessHeadersWithoutTransportHeaders(t *test
 	}
 }
 
+func TestDecoderPrefersWireHeadersOverMetadata(t *testing.T) {
+	wire, err := json.Marshal(errResponse{
+		Code: 40901, Message: "conflict", Reason: "CONFLICT",
+		Metadata: map[string]string{
+			"http_header":  `{"Retry-After":"3","X-Legacy-Only":"metadata","Connection":"X-Wire"}`,
+			"http_headers": `{"Retry-After":["3","5"],"X-Multi-Only":["metadata"]}`,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := &http.Response{
+		StatusCode: http.StatusConflict,
+		Header:     http.Header{"Retry-After": {"7", "9"}, "X-Wire": {"observed"}},
+		Body:       io.NopCloser(strings.NewReader(string(wire))),
+	}
+	decoded := Decoder()(t.Context(), upstream)
+	recorder := httptest.NewRecorder()
+	Encoder()(recorder, httptest.NewRequest(http.MethodGet, "/", nil), decoded)
+	for _, headers := range []http.Header{foundationerrors.HTTPHeaders(decoded), recorder.Header()} {
+		if !slices.Equal(headers.Values("Retry-After"), []string{"7", "9"}) || headers.Get("X-Wire") != "observed" {
+			t.Fatalf("response headers lost the wire values: %v", headers)
+		}
+		if headers.Get("X-Legacy-Only") != "" || headers.Get("X-Multi-Only") != "" {
+			t.Fatalf("response headers were added from error metadata: %v", headers)
+		}
+	}
+	for _, name := range []string{"X-Legacy-Only", "X-Multi-Only"} {
+		if strings.Contains(recorder.Body.String(), name) {
+			t.Fatalf("discarded header %s was mirrored into the next error body", name)
+		}
+	}
+}
+
 func TestEncoderKeepsLegacyErrorDataConsistent(t *testing.T) {
 	err := foundationerrors.New(http.StatusConflict, "CONFLICT", "conflict").
 		WithHTTPData(map[string]string{"field": "latest"}).
@@ -294,18 +329,28 @@ func TestGatewayDistinguishesPartialHTTPErrorFromDeliveredError(t *testing.T) {
 	}
 	response := &http.Response{StatusCode: 499, Status: "499 Client Closed Request", Body: body}
 	partialErr := Decoder()(ctx, response)
-	if foundationerrors.Code(partialErr) != 499 || !errors.Is(partialErr, context.DeadlineExceeded) {
-		t.Fatalf("partial response lost the received status or read failure: %v", partialErr)
+	if !errors.Is(partialErr, context.DeadlineExceeded) || foundationerrors.HTTPResponseReceived(partialErr) ||
+		foundationerrors.Code(foundationerrors.Normalize(partialErr)) != http.StatusGatewayTimeout {
+		t.Fatalf("partial response state = %v", partialErr)
 	}
 	upstream := foundationerrors.UpstreamResult{ContextErr: context.DeadlineExceeded}
 	if gatewayErr := foundationerrors.NormalizeGateway(ctx, partialErr, upstream); foundationerrors.Code(gatewayErr) != 504 {
 		t.Fatalf("partial response masked the outbound deadline: %v", gatewayErr)
 	}
 
-	response.Body = io.NopCloser(strings.NewReader(`{"reason":"CLIENT_CANCELED","message":"Client Closed Request"}`))
-	completeErr := Decoder()(ctx, response)
-	if gatewayErr := foundationerrors.NormalizeGateway(ctx, completeErr, upstream); foundationerrors.Code(gatewayErr) != 502 {
-		t.Fatalf("late deadline masked the complete upstream cancellation: %v", gatewayErr)
+	for _, tc := range []struct{ name, body string }{
+		{name: "structured", body: `{"reason":"CLIENT_CANCELED","message":"Client Closed Request"}`},
+		{name: "plain text", body: "closed by upstream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response.Body = io.NopCloser(strings.NewReader(tc.body))
+			completeErr := Decoder()(t.Context(), response)
+			gatewayErr := foundationerrors.NormalizeGateway(t.Context(), completeErr, upstream)
+			if !foundationerrors.HTTPResponseReceived(completeErr) ||
+				foundationerrors.Code(gatewayErr) != 502 || foundationerrors.Reason(gatewayErr) != "UPSTREAM_CANCELED" {
+				t.Fatalf("late deadline masked the complete upstream cancellation: %v", gatewayErr)
+			}
+		})
 	}
 }
 
