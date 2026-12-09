@@ -17,6 +17,8 @@ import (
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type boundaryLogger struct {
@@ -90,6 +92,38 @@ func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
 			}
 			if line := logger.entries[0]; !strings.Contains(line, cause.Error()) || strings.Contains(line, "private request body") {
 				t.Fatalf("unexpected cause log: %s", line)
+			}
+		})
+	}
+}
+
+type remoteBoundaryError struct {
+	error
+	state *status.Status
+}
+
+func (e remoteBoundaryError) GRPCStatus() *status.Status { return e.state }
+
+func (e remoteBoundaryError) Unwrap() error { return e.error }
+
+func TestNormalizeErrorsDoesNotDiagnoseCanceledOrRemoteRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "canceled infrastructure call", err: foundationerrors.New(503, "DEPENDENCY", "unavailable").WithCause(context.Canceled), code: 499},
+		{name: "remote status wraps local cause", err: remoteBoundaryError{
+			error: foundationerrors.New(403, "FORBIDDEN", "denied").WithCause(errors.New("inner detail")),
+			state: status.New(codes.PermissionDenied, "denied"),
+		}, code: 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &boundaryLogger{}
+			next := func(context.Context, any) (any, error) { return nil, tc.err }
+			_, err := normalizeErrors(logger)(next)(t.Context(), nil)
+			if foundationerrors.Code(err) != tc.code || len(logger.entries) != 0 {
+				t.Fatalf("error=%v, diagnostic logs=%v", err, logger.entries)
 			}
 		})
 	}

@@ -42,7 +42,7 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
-			} else if cause := localRejectionCause(original); cause != nil {
+			} else if cause := localRejectionCause(original, err.Code); cause != nil {
 				requestLogger(logger, ctx).With(
 					"event", "server.request.failed",
 					"code", int(err.Code),
@@ -55,14 +55,18 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 	}
 }
 
-// localRejectionCause 读取应用返回的结构化错误所带的原因。转发的远端状态本身没有本地 cause。
-func localRejectionCause(err error) error {
+// localRejectionCause 只读取应用明确返回的拒绝。归一化产生的取消和外层远端状态无需本地诊断。
+func localRejectionCause(err error, code int32) error {
+	source := foundationerrors.FromError(err)
+	if source == nil || source.Code != code || source.Unwrap() == nil {
+		return nil
+	}
 	var local interface {
 		error
 		GetCode() int32
 		Unwrap() error
 	}
-	if errors.As(err, &local) {
+	if errors.As(err, &local) && local.GetCode() == code {
 		return local.Unwrap()
 	}
 	return nil

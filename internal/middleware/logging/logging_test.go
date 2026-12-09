@@ -269,6 +269,8 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 		{"gRPC unavailable", transport.KindGRPC, status.Error(codes.Unavailable, "bad connection"), 503, "UNAVAILABLE"},
 		{"gRPC permission denied", transport.KindGRPC, status.Error(codes.PermissionDenied, "denied"), 403, "PERMISSION_DENIED"},
 		{"gRPC cancellation", transport.KindGRPC, status.Error(codes.Canceled, "canceled"), 499, "CLIENT_CANCELED"},
+		{"gRPC invalid business code", transport.KindGRPC, foundationerrors.New(0, "INVALID", "internal"), 500, "UNKNOWN"},
+		{"gRPC success status attached to error", transport.KindGRPC, foundationerrors.New(200, "INVALID", "internal"), 500, "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if code, reason := requestStatus(tc.err, true, tc.kind); code != tc.code || reason != tc.reason {

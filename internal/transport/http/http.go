@@ -45,7 +45,7 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 		if se == nil {
 			se = errors.New(nethttp.StatusInternalServerError, "UNKNOWN", nethttp.StatusText(nethttp.StatusInternalServerError))
 		}
-		headers := errorResponseHeaders(se)
+		headers := errorResponseHeaders(se, nil)
 		for k, vv := range headers {
 			for _, v := range vv {
 				w.Header().Add(k, v)
@@ -73,7 +73,11 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 			statusCode = nethttp.StatusInternalServerError
 		}
 		// 响应体已重编码，长度由当前传输层计算。
-		removeContentLength(w.Header())
+		for key := range w.Header() {
+			if strings.EqualFold(key, "Content-Length") {
+				delete(w.Header(), key)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(body)
@@ -87,12 +91,10 @@ const (
 	errStackMetadataKey         = "err_stack"
 )
 
-// errorResponseHeaders 优先读取多值响应头，旧 http_header 补齐缺失的项。
-func errorResponseHeaders(se *errors.Error) nethttp.Header {
-	headers := se.HTTPHeaders()
-	if headers == nil {
-		headers = make(nethttp.Header)
-	}
+// errorResponseHeaders 合并可转发的业务头，旧 http_header 只补齐多值表示中缺失的项。
+func errorResponseHeaders(se *errors.Error, received nethttp.Header) nethttp.Header {
+	headers := make(nethttp.Header)
+	mergeResponseHeaders(headers, se.HTTPHeaders())
 	var legacy map[string]string
 	if json.Unmarshal([]byte(se.Metadata[legacyHTTPHeaderMetadataKey]), &legacy) == nil {
 		for key, value := range legacy {
@@ -101,19 +103,35 @@ func errorResponseHeaders(se *errors.Error) nethttp.Header {
 			}
 		}
 	}
-	removeContentLength(headers)
+	mergeResponseHeaders(headers, received)
+	stripTransportHeaders(headers)
 	return headers
 }
 
-func removeContentLength(headers nethttp.Header) {
-	for key := range headers {
-		if strings.EqualFold(key, "Content-Length") {
-			delete(headers, key)
-		}
+func mergeResponseHeaders(headers, source nethttp.Header) {
+	for key, values := range source {
+		canonical := nethttp.CanonicalHeaderKey(key)
+		headers[canonical] = append(headers[canonical], values...)
 	}
 }
 
-// compatibilityMetadata 保留诊断和旧版响应所需的元数据。重建响应头快照，避免继续传播旧响应体的长度。
+// stripTransportHeaders 去除上一跳的连接状态和原响应体描述，业务头可以随错误继续转发。
+func stripTransportHeaders(headers nethttp.Header) {
+	for _, value := range append(headers.Values("Connection"), headers.Values("Proxy-Connection")...) {
+		for _, name := range strings.Split(value, ",") {
+			headers.Del(strings.TrimSpace(name))
+		}
+	}
+	for _, name := range []string{
+		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+		"Content-Length", "Content-Type", "Content-Encoding", "Date", "Server",
+	} {
+		headers.Del(name)
+	}
+}
+
+// compatibilityMetadata 保留诊断和旧版响应所需的元数据。重建响应头快照，避免继续传播旧响应体的长度和编码。
 func compatibilityMetadata(se *errors.Error, httpData any, headers nethttp.Header) map[string]string {
 	metadata := maps.Clone(se.Metadata)
 	if metadata == nil {
@@ -125,13 +143,16 @@ func compatibilityMetadata(se *errors.Error, httpData any, headers nethttp.Heade
 			metadata[errStackMetadataKey] = stack
 		}
 	}
-	if _, exists := metadata[legacyHTTPDataMetadataKey]; !exists && httpData != nil {
+	if httpData != nil {
 		if encoded, err := json.Marshal(httpData); err == nil {
 			metadata[legacyHTTPDataMetadataKey] = string(encoded)
 		}
 	}
 	delete(metadata, legacyHTTPHeaderMetadataKey)
 	delete(metadata, httpHeadersMetadataKey)
+	// Set-Cookie 仍可作为响应头发送，JSON 正文不镜像 cookie。
+	headers = headers.Clone()
+	headers.Del("Set-Cookie")
 	if len(headers) > 0 {
 		multi, _ := json.Marshal(headers)
 		metadata[httpHeadersMetadataKey] = string(multi)
@@ -199,12 +220,8 @@ func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, err
 	if json.Valid(wire.Data) {
 		se = se.WithHTTPData(wire.Data)
 	}
-	headers := errorResponseHeaders(se)
-	for key, values := range res.Header {
-		canonical := nethttp.CanonicalHeaderKey(key)
-		headers[canonical] = append(headers[canonical], values...)
-	}
-	removeContentLength(headers)
+	headers := errorResponseHeaders(se, res.Header)
+	delete(se.Metadata, legacyHTTPHeaderMetadataKey)
 	delete(se.Metadata, httpHeadersMetadataKey)
 	return se.WithHTTPHeaders(headers), nil
 }

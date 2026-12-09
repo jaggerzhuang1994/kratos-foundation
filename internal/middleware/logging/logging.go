@@ -193,8 +193,11 @@ func requestStatus(err error, client bool, kind transport.Kind) (int, string) {
 				return int(remote.Code), remote.Reason
 			}
 		case transport.KindGRPC:
-			if native, ok := status.FromError(err); ok {
+			if native, ok := status.FromError(err); ok && native.Code() != codes.OK {
 				remote := foundationerrors.FromError(err)
+				if remote.Code < 400 || remote.Code > 599 {
+					break
+				}
 				reason := remote.Reason
 				if reason == "" {
 					code := native.Code()

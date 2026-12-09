@@ -74,6 +74,16 @@ func wrapWithOuterStack(cause error) *Error {
 	return New(500, "OUTER", "outer").WithErrStack().WithCause(cause)
 }
 
+func TestDiagnosticsSkipTypedNilCauses(t *testing.T) {
+	var cause *kratoserrors.Error
+	err := createStackError().WithCause(cause)
+	for _, diagnostic := range []string{err.ErrStack(), err.CapturedStack()} {
+		if !strings.Contains(diagnostic, "pkg/errors.createStackError") || strings.Contains(diagnostic, "Cause by:") {
+			t.Fatalf("unexpected diagnostic: %s", diagnostic)
+		}
+	}
+}
+
 func TestCapturedStackPreservesWrappedRemoteAndLocalFrames(t *testing.T) {
 	t.Setenv("APP_ENV", "dev")
 	remote := createStackError().GRPCStatus().Err()

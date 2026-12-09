@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,8 +78,8 @@ func (e *Error) errStack(known string) string {
 	if stack := e.Metadata[mdErrStackKey]; stack != "" && !strings.Contains(known, stack) {
 		_, _ = fmt.Fprintf(&b, "%s\n", stack)
 	}
-	if e.cause != nil {
-		_, _ = fmt.Fprintf(&b, "Cause by: %s", causeDiagnostics(e.cause, known+b.String()))
+	if detail := causeDiagnostics(e.cause, known+b.String()); detail != "" {
+		_, _ = fmt.Fprintf(&b, "Cause by: %s", detail)
 	}
 	return b.String()
 }
@@ -94,7 +95,16 @@ func (e *Error) CapturedStack() string {
 	return captured.String()
 }
 
+// isNilCause 兼容旧调用传入的带类型空指针，避免诊断遍历调用其方法。
+func isNilCause(err error) bool {
+	value := reflect.ValueOf(err)
+	return !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil())
+}
+
 func appendCapturedStack(captured *strings.Builder, err error) {
+	if isNilCause(err) {
+		return
+	}
 	stack := storedStack(err)
 	if stack != "" && !strings.Contains(captured.String(), stack) {
 		if captured.Len() != 0 && !strings.HasSuffix(captured.String(), "\n") && !strings.HasPrefix(stack, "\n") {
@@ -267,6 +277,9 @@ func storedStack(err error) string {
 // causeDiagnostics 展开包装链中的远端诊断，避免普通 %w 包装丢失 gRPC details。
 // 已出现在上层诊断中的内容不再追加，防止透明转发时重复堆叠远端栈。
 func causeDiagnostics(err error, known string) string {
+	if isNilCause(err) {
+		return ""
+	}
 	if local, ok := err.(*Error); ok {
 		return local.Error() + local.errStack(known)
 	}
