@@ -10,10 +10,11 @@ import (
 	"slices"
 	"time"
 
-	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
 
@@ -70,18 +71,25 @@ func Client(config Config, logAttempts bool) middleware.Middleware {
 	operations := slices.Clone(config.GetOperations())
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
-			if !retryable(ctx, operations) {
+			tr, ok := transport.FromClientContext(ctx)
+			if !ok || !retryable(tr, operations) {
 				return next(ctx, req)
 			}
+			kind := tr.Kind()
 			wait := backoff
 			for attempt := 1; ; attempt++ {
+				// 如果这一轮未收到响应，逻辑调用也应使用该轮错误推导出的状态。
+				if kind == transport.KindHTTP {
+					foundationhttp.RecordResponseStatus(ctx, 0)
+				}
 				attemptCtx := ctx
 				var write func(final bool)
 				if logAttempts {
 					attemptCtx, write = logging.WithClientAttempt(ctx, attempt)
 				}
 				reply, err := next(attemptCtx, req)
-				willRetry := err != nil && attempt < attempts && transient(err) && waitForRetry(ctx, wait)
+				willRetry := err != nil && attempt < attempts &&
+					transient(ctx, err, kind) && waitForRetry(ctx, wait)
 				if write != nil {
 					write(!willRetry)
 				}
@@ -111,11 +119,7 @@ func waitForRetry(ctx context.Context, backoff time.Duration) bool {
 }
 
 // retryable 判断本次调用能否安全重放：HTTP 只允许无请求体的方法，gRPC 只允许显式列出的方法。
-func retryable(ctx context.Context, operations []string) bool {
-	tr, ok := transport.FromClientContext(ctx)
-	if !ok {
-		return false
-	}
+func retryable(tr transport.Transporter, operations []string) bool {
 	if httpTransport, ok := tr.(interface{ Request() *http.Request }); ok && tr.Kind() == transport.KindHTTP {
 		request := httpTransport.Request()
 		if request == nil {
@@ -131,10 +135,10 @@ func retryable(ctx context.Context, operations []string) bool {
 }
 
 // transient 只把服务不可用视为可重试；熔断打开、超时与业务错误不重试。
-func transient(err error) bool {
+func transient(ctx context.Context, err error, kind transport.Kind) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	status := kratoserrors.FromError(err)
-	return status.Code == http.StatusServiceUnavailable && status.Reason != circuitBreakerReason
+	state := foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))
+	return state.HTTPCode == http.StatusServiceUnavailable && state.Reason != circuitBreakerReason
 }

@@ -6,6 +6,7 @@ import (
 
 	metrics2 "github.com/go-kratos/kratos/v2/middleware/metrics"
 	"github.com/go-kratos/kratos/v2/transport"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 )
@@ -32,6 +33,6 @@ func (r *ClientRecorder) RecordHTTP(ctx context.Context, operation string, statu
 	if err != nil {
 		status = 0
 	}
-	code, reason := statusLabels(transport.KindHTTP, err, status)
+	code, reason := statusLabels(transport.KindHTTP, foundationerrors.ClientStatus(err, transport.KindHTTP, status))
 	r.metrics.record(ctx, string(transport.KindHTTP), operation, code, reason, duration)
 }

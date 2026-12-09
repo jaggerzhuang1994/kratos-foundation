@@ -12,6 +12,8 @@ import (
 	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/protobuf/proto"
@@ -96,6 +98,32 @@ func TestRetryBackoffAndRecovery(t *testing.T) {
 			if gap < ceiling/2 || gap > ceiling {
 				t.Fatalf("retry %d waited %v, want within [%v, %v]", i+1, gap, ceiling/2, ceiling)
 			}
+		}
+	})
+}
+
+func TestRetryClearsHTTPStatusBeforeAttemptWithoutResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		config := &config_pb.Middleware_Retry{
+			Enable:  proto.Bool(true),
+			Backoff: durationpb.New(time.Millisecond),
+		}
+		ctx := foundationhttp.TrackResponseStatus(httpContext(http.MethodGet), false)
+		dialErr := errors.New("connection closed before response headers")
+		calls := 0
+		_, err := Client(config, false)(func(ctx context.Context, _ any) (any, error) {
+			calls++
+			if calls == 1 {
+				foundationhttp.RecordResponseStatus(ctx, http.StatusServiceUnavailable)
+				return nil, unavailable
+			}
+			return nil, dialErr
+		})(ctx, nil)
+		if err != dialErr || calls != 2 {
+			t.Fatalf("call error=%v attempts=%d", err, calls)
+		}
+		if state := foundationerrors.ClientStatus(err, transport.KindHTTP, foundationhttp.ReceivedStatus(ctx)); state.HTTPCode != 500 {
+			t.Fatalf("last status reused a previous response: %+v", state)
 		}
 	})
 }

@@ -2,15 +2,45 @@ package client
 
 import (
 	"context"
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 )
+
+func TestRequestLifetimeClearsIntermediateRedirectStatus(t *testing.T) {
+	ctx := foundationhttp.TrackResponseStatus(t.Context(), false)
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == "/final" {
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"/final"}},
+			Body:       http.NoBody,
+			Request:    request,
+		}, nil
+	})
+	client := &http.Client{Transport: withRequestLifetime(t.Context(), transport)}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://upstream.invalid/start", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if response != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unexpected redirect result: response=%v err=%v", response, err)
+	}
+	if got := foundationhttp.ReceivedStatus(ctx); got != 0 {
+		t.Fatalf("failed redirect kept intermediate status %d", got)
+	}
+}
 
 func TestRequestLifetimePreservesWritableBody(t *testing.T) {
 	for _, writable := range []bool{false, true} {

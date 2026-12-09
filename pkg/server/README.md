@@ -622,6 +622,8 @@ flowchart TD
 
 默认 HTTP/gRPC unary 链在 metrics 后、可选访问日志前安装常驻 `errors` 中间件。它调用 `errors.Normalize`：旧结构化错误保留原始 HTTP 状态和业务码，普通未知错误公开返回安全 500；基础设施错误链中的本地取消/超时按 499/504 处理，明确 4xx 仍保留外层语义。
 
+需要区分入口取消和上游取消的网关路由，可以显式返回 `errors.NormalizeGateway` 的结果。可信 gRPC 路由可显式使用 `errors.ForwardGRPCStatus` 转发允许的原生详情。默认路由继续使用上述映射。见 [网关错误](../errors/README.md#网关错误)。
+
 服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地结构化拒绝显式带 cause 时用 WARN 记录 `error`，其中只有该原因的摘要。`server.logging.disable=true` 只关闭访问摘要，错误边界日志仍由日志级别配置控制。业务层可直接返回 `WithCause` 包装后的错误，由错误边界统一记录。cause 应只包含可写入内部日志的内容，避免附带请求原值或凭据。
 
 服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要优先记录实际收到的状态，详见 [客户端日志](../client/README.md)。

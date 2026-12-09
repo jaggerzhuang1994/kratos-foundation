@@ -27,6 +27,12 @@ type Error struct {
 	// httpData 保存 HTTP 响应附加数据；链式错误副本内部共享，存取时对可 JSON 编码值复制。
 	// 无法编码的值保留原引用，由响应编码器报错。
 	httpData any
+	// gatewayStatus 标记网关已依据请求和响应事实选出的公开状态。
+	gatewayStatus bool
+	// cancellationSource 仅随本地网关错误传给观测层。
+	cancellationSource string
+	// receivedHTTPStatus 表示 HTTP 客户端已解出完整的错误响应。
+	receivedHTTPStatus bool
 }
 
 // Error 格式化可公开状态与元数据，不泄漏栈和传输层私有字段。
@@ -95,6 +101,13 @@ func New(code int, reason, message string) *Error {
 	}
 }
 
+// NewHTTPResponseError 创建从完整 HTTP 错误响应解出的错误，供网关判断业务错误是否已交付。
+func NewHTTPResponseError(code int, reason, message string) *Error {
+	err := New(code, reason, message)
+	err.receivedHTTPStatus = true
+	return err
+}
+
 // Code 返回错误链中的 HTTP 状态码；nil 表示成功。
 func Code(err error) int {
 	if err == nil {
@@ -127,8 +140,11 @@ func clone(err *Error) *Error {
 	metadata := make(map[string]string, len(err.Metadata))
 	maps.Copy(metadata, err.Metadata)
 	return &Error{
-		cause:    err.cause,
-		httpData: err.httpData,
+		cause:              err.cause,
+		httpData:           err.httpData,
+		gatewayStatus:      err.gatewayStatus,
+		cancellationSource: err.cancellationSource,
+		receivedHTTPStatus: err.receivedHTTPStatus,
 		Status: errors.Status{
 			Code:     err.Code,
 			Reason:   err.Reason,

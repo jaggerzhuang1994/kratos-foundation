@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 )
@@ -87,6 +89,21 @@ func TestGRPCCodeUsesStatusName(t *testing.T) {
 	}
 }
 
+func TestClientMetricKeepsNativeStatusAndSharedReason(t *testing.T) {
+	err := status.Error(codes.Unavailable, "upstream unavailable")
+	state := foundationerrors.ClientStatus(err, transport.KindGRPC, 0)
+	if code, reason := statusLabels(transport.KindGRPC, state); code != "Unavailable" || reason != "UNAVAILABLE" {
+		t.Fatalf("gRPC labels = %s/%s, want Unavailable/UNAVAILABLE", code, reason)
+	}
+}
+
+func TestClientMetricKeepsReceivedHTTPStatusOnBodyFailure(t *testing.T) {
+	state := foundationerrors.ClientStatus(io.ErrUnexpectedEOF, transport.KindHTTP, http.StatusOK)
+	if code, reason := statusLabels(transport.KindHTTP, state); code != "200" || reason != "UNKNOWN" {
+		t.Fatalf("HTTP labels = %s/%s, want 200/UNKNOWN", code, reason)
+	}
+}
+
 // HTTP 客户端：传输层登记的原始状态码优先于错误推导；重试时每次尝试各记自己的状态码，外层逻辑调用记最后一次。
 func TestClientHTTPUsesReceivedStatus(t *testing.T) {
 	provider := testProvider(t)
@@ -104,7 +121,7 @@ func TestClientHTTPUsesReceivedStatus(t *testing.T) {
 	transportCall := func(ctx context.Context, _ any) (any, error) {
 		code := attempts[attempt]
 		attempt++
-		SetHTTPStatus(ctx, code)
+		foundationhttp.RecordResponseStatus(ctx, code)
 		if code >= 400 {
 			return nil, foundationerrors.New(code, "UNAVAILABLE", "try again")
 		}
@@ -126,11 +143,6 @@ func TestClientHTTPUsesReceivedStatus(t *testing.T) {
 	}
 	if got := codesOf(t, provider, "client_calls_code_total"); got["/node/rpc 201"] != 1 || len(got) != 1 {
 		t.Fatalf("logical call codes = %v", got)
-	}
-	// 没有记录时 SetHTTPStatus 什么也不做，get 对 nil 返回 0
-	SetHTTPStatus(context.Background(), http.StatusOK)
-	if (*httpStatus)(nil).get() != 0 {
-		t.Fatal("nil status should be 0")
 	}
 }
 

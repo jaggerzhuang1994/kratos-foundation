@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-kratos/kratos/v2/errors"
 	httpstatus "github.com/go-kratos/kratos/v2/transport/http/status"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/env"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -54,11 +55,23 @@ func (e *Error) GRPCStatus() *status.Status {
 	return s
 }
 
-// grpcStatus 读取原始状态。grpc-go 的 status.FromError 会用外层包装文本改写 Message。
-func grpcStatus(err error) *status.Status {
-	var native interface{ GRPCStatus() *status.Status }
-	if stderrors.As(err, &native) {
+// GRPCStatus 读取错误链中原始的 gRPC 状态；缺失时返回 nil。包装文本不改写状态消息。
+func GRPCStatus(err error) *status.Status {
+	if native := grpcStatusFrom(err); native != nil {
 		return native.GRPCStatus()
+	}
+	return nil
+}
+
+type grpcStatusError interface {
+	error
+	GRPCStatus() *status.Status
+}
+
+func grpcStatusFrom(err error) grpcStatusError {
+	var native grpcStatusError
+	if stderrors.As(err, &native) && !errtree.IsNil(native) {
+		return native
 	}
 	return nil
 }
@@ -71,7 +84,7 @@ func FromError(err error) *Error {
 	if se := localStatus(err); se != nil {
 		return se
 	}
-	gs := grpcStatus(err)
+	gs := GRPCStatus(err)
 	if gs == nil {
 		return New(errors.UnknownCode, errors.UnknownReason, err.Error())
 	}

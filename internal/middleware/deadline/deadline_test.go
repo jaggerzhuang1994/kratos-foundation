@@ -3,6 +3,8 @@ package deadline
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"net/textproto"
 	"strconv"
 	"testing"
@@ -11,6 +13,8 @@ import (
 
 	"github.com/go-kratos/kratos/v2/transport"
 	deadlinecontext "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
+	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -208,6 +212,57 @@ func TestClientConvertsContextDeadlineForGRPC(t *testing.T) {
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("status code = %s, error = %v", status.Code(err), err)
 	}
+}
+
+func TestClientRetainsProtocolErrorWhenDeadlineExpires(t *testing.T) {
+	for _, tc := range []struct {
+		kind transport.Kind
+		err  error
+	}{
+		{kind: transport.KindGRPC, err: status.Error(codes.Unavailable, "upstream unavailable")},
+		{kind: transport.KindHTTP, err: foundationerrors.New(503, "BUSY", "busy")},
+		{kind: transport.KindHTTP, err: foundationerrors.New(503, "", "503 Service Unavailable").WithCause(context.DeadlineExceeded)},
+	} {
+		t.Run(string(tc.kind)+"/"+tc.err.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{
+					FallbackTimeout: durationpb.New(time.Second),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := transport.NewClientContext(t.Context(), &testTransport{kind: tc.kind, headers: testHeader{}})
+				_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
+					if tc.kind == transport.KindHTTP {
+						foundationhttp.RecordResponseStatus(ctx, http.StatusServiceUnavailable)
+					}
+					<-ctx.Done()
+					return nil, tc.err
+				})(ctx, nil)
+				if got != tc.err {
+					t.Fatalf("deadline replaced transport error: %v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestClientNormalizesDeadlineWhileReadingSuccessfulResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{FallbackTimeout: durationpb.New(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := transport.NewClientContext(t.Context(), &testTransport{kind: transport.KindHTTP, headers: testHeader{}})
+		_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
+			foundationhttp.RecordResponseStatus(ctx, http.StatusOK)
+			<-ctx.Done()
+			return nil, io.ErrUnexpectedEOF
+		})(ctx, nil)
+		if !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("incomplete HTTP response returned %v, want deadline exceeded", got)
+		}
+	})
 }
 
 type testTransport struct {

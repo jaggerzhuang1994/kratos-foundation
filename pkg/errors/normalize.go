@@ -71,7 +71,7 @@ func Normalize(err error) error {
 		return nil
 	}
 	if se := localStatus(err); se != nil {
-		if se.Code >= 500 {
+		if se.Code >= 500 && !se.gatewayStatus {
 			if stderrors.Is(err, context.Canceled) {
 				return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
 			}
@@ -98,7 +98,7 @@ func Normalize(err error) error {
 	if stderrors.As(err, &tooLarge) {
 		return New(http.StatusRequestEntityTooLarge, "REQUEST_BODY_TOO_LARGE", "request body too large").WithCause(err)
 	}
-	if gs := grpcStatus(err); gs != nil {
+	if gs := GRPCStatus(err); gs != nil {
 		se, explicit := fromGRPCStatus(gs)
 		// 无结构化详情的服务端状态可能直接包含 driver 原文，不能公开。
 		if explicit {

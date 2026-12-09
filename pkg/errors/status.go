@@ -1,0 +1,117 @@
+package errors
+
+import (
+	"net/http"
+
+	"github.com/go-kratos/kratos/v2/transport"
+	httpstatus "github.com/go-kratos/kratos/v2/transport/http/status"
+	rpccode "google.golang.org/genproto/googleapis/rpc/code"
+	"google.golang.org/grpc/codes"
+)
+
+// Status 保存用于访问日志、指标和重试的协议状态与分类原因。
+type Status struct {
+	HTTPCode int
+	GRPCCode codes.Code
+	Reason   string
+	// ReceivedHTTPCode 保存收到的 HTTP 状态，即使随后读取或解码失败。
+	ReceivedHTTPCode int
+	// CancellationSource 仅在网关显式归因时使用，空值表示无需填写。
+	CancellationSource string
+}
+
+// ClientStatus 优先使用传输状态，并在没有响应状态时按本地错误规则分类。
+// receivedHTTPCode 为收到的 HTTP 状态码，0 表示没有可用的响应状态。
+// gRPC 状态也可能由本地协议栈产生，不能单凭状态码判断取消来源。
+func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
+	if kind != transport.KindHTTP {
+		receivedHTTPCode = 0
+	}
+	if err == nil {
+		if receivedHTTPCode > 0 {
+			return Status{HTTPCode: receivedHTTPCode, ReceivedHTTPCode: receivedHTTPCode}
+		}
+		return Status{HTTPCode: http.StatusOK}
+	}
+	switch kind {
+	case transport.KindHTTP:
+		if state := localStatus(err); state != nil && validHTTPError(int(state.Code)) {
+			code := int(state.Code)
+			if validHTTPError(receivedHTTPCode) {
+				code = receivedHTTPCode
+			}
+			return Status{
+				HTTPCode:           code,
+				Reason:             state.Reason,
+				ReceivedHTTPCode:   receivedHTTPCode,
+				CancellationSource: state.cancellationSource,
+			}
+		}
+	case transport.KindGRPC:
+		if native := GRPCStatus(err); native != nil && native.Code() != codes.OK {
+			state := localStatus(err)
+			if state == nil {
+				state, _ = fromGRPCStatus(native)
+			}
+			if validHTTPError(int(state.Code)) {
+				reason := state.Reason
+				if reason == "" {
+					reason = grpcReason(native.Code())
+				}
+				return Status{
+					HTTPCode:           int(state.Code),
+					GRPCCode:           native.Code(),
+					Reason:             reason,
+					CancellationSource: state.cancellationSource,
+				}
+			}
+		}
+	}
+	state := responseStatus(Normalize(err))
+	if validHTTPError(receivedHTTPCode) {
+		state.HTTPCode = receivedHTTPCode
+	}
+	state.ReceivedHTTPCode = receivedHTTPCode
+	return state
+}
+
+// ServerStatus 按服务端出口规则读访问状态，gRPC 指标保留已有协议状态。
+func ServerStatus(err error, kind transport.Kind) Status {
+	if kind != transport.KindGRPC {
+		return responseStatus(Normalize(err))
+	}
+	state := responseStatus(NormalizeGRPC(err))
+	if native := GRPCStatus(err); native != nil {
+		state.GRPCCode = native.Code()
+	}
+	return state
+}
+
+func responseStatus(err error) Status {
+	state := FromError(err)
+	if state == nil {
+		return Status{HTTPCode: http.StatusOK}
+	}
+	code := int(state.Code)
+	return Status{
+		HTTPCode:           code,
+		GRPCCode:           httpstatus.ToGRPCCode(code),
+		Reason:             state.Reason,
+		CancellationSource: state.cancellationSource,
+	}
+}
+
+func validHTTPError(code int) bool {
+	return code >= http.StatusBadRequest && code <= 599
+}
+
+func grpcReason(code codes.Code) string {
+	switch {
+	case code == codes.Canceled:
+		return "CLIENT_CANCELED"
+	case code <= codes.Unauthenticated:
+		return rpccode.Code(code).String()
+	default:
+		return "UNKNOWN"
+	}
+}

@@ -474,6 +474,124 @@ func TestBuilderErrorRoundTripAcrossHTTPAndGRPCHops(t *testing.T) {
 	}
 }
 
+func TestBuilderGatewayCancellationAcrossProtocols(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	for _, origin := range []config_pb.Protocol{config_pb.Protocol_HTTP, config_pb.Protocol_GRPC} {
+		for _, gateway := range []config_pb.Protocol{config_pb.Protocol_HTTP, config_pb.Protocol_GRPC} {
+			t.Run(origin.String()+"_to_"+gateway.String(), func(t *testing.T) {
+				callOrigin, _, _ := newErrorHopClient(t, origin, func(ctx context.Context) error {
+					if ctx.Err() != nil {
+						t.Errorf("request context before upstream error: %v", ctx.Err())
+					}
+					return context.Canceled
+				})
+				for _, tc := range []struct {
+					name         string
+					translate    bool
+					confirmed    bool
+					expireChild  bool
+					code         int32
+					reason       string
+					cancelSource string
+				}{
+					{name: "legacy", code: 499, reason: "CLIENT_CANCELED"},
+					{name: "confirmed upstream cancellation", translate: true, confirmed: true, code: 502, reason: "UPSTREAM_CANCELED", cancelSource: "upstream"},
+					{name: "unknown origin", translate: true, code: 499, reason: "CLIENT_CANCELED", cancelSource: "unknown"},
+					{name: "outbound deadline", translate: true, expireChild: true, code: 504, reason: "DEADLINE_EXCEEDED"},
+				} {
+					if tc.cancelSource == "unknown" && origin == config_pb.Protocol_HTTP {
+						continue
+					}
+					t.Run(tc.name, func(t *testing.T) {
+						callGateway, gatewayLogs, _ := newErrorHopClient(t, gateway, func(ctx context.Context) error {
+							upstreamCtx := ctx
+							if tc.expireChild {
+								var cancel context.CancelFunc
+								upstreamCtx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+								defer cancel()
+							}
+							err := callOrigin(upstreamCtx)
+							if !tc.translate {
+								return err
+							}
+							return foundationerrors.NormalizeGateway(ctx, err, foundationerrors.UpstreamResult{
+								ResponseReceived: tc.confirmed && origin == config_pb.Protocol_GRPC,
+								ContextErr:       upstreamCtx.Err(),
+							})
+						})
+						ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+						defer cancel()
+						if got := foundationerrors.FromError(callGateway(ctx)); got == nil ||
+							got.Code != tc.code || got.Reason != tc.reason || got.ErrStack() != "" {
+							t.Fatalf("gateway error = %+v, want %d/%s", got, tc.code, tc.reason)
+						}
+						if tc.cancelSource != "" && !gatewayLogs.hasRecord("request completed", map[string]any{
+							"event": "server.request.completed", "code": int(tc.code), "reason": tc.reason, "cancellation.source": tc.cancelSource,
+						}) {
+							t.Fatal("gateway request log lost cancellation source")
+						}
+					})
+				}
+
+				t.Run("caller canceled", func(t *testing.T) {
+					callGateway, _, _ := newErrorHopClient(t, gateway, func(context.Context) error {
+						t.Error("already canceled request reached gateway")
+						return nil
+					})
+					ctx, cancel := context.WithCancel(t.Context())
+					cancel()
+					err := callGateway(ctx)
+					if gateway == config_pb.Protocol_HTTP && !errors.Is(err, context.Canceled) {
+						t.Fatalf("HTTP local cancellation = %v", err)
+					}
+					if gateway == config_pb.Protocol_GRPC && status.Code(err) != codes.Canceled {
+						t.Fatalf("gRPC local cancellation = %v", err)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestBuilderGRPCGatewayCanForwardAllowedNativeDetails(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("APP_DEBUG", "true")
+	publicDetail := &errdetails.BadRequest{
+		FieldViolations: []*errdetails.BadRequest_FieldViolation{{Field: "order_id", Description: "inactive order"}},
+	}
+	info := &errdetails.ErrorInfo{Reason: "ORDER_INACTIVE", Metadata: map[string]string{"err_stack": "origin stack"}}
+	native, err := status.New(codes.FailedPrecondition, "order must be active").WithDetails(
+		publicDetail, info, &errdetails.RetryInfo{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callOrigin, _, _ := newErrorHopClient(t, config_pb.Protocol_GRPC, func(context.Context) error {
+		return foundationerrors.ForwardGRPCStatus(native.Err(), publicDetail, info, &errdetails.RetryInfo{})
+	})
+	callGateway, _, _ := newErrorHopClient(t, config_pb.Protocol_GRPC, func(ctx context.Context) error {
+		return foundationerrors.ForwardGRPCStatus(callOrigin(ctx), publicDetail, info)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got := status.Convert(callGateway(ctx))
+	if got.Code() != codes.FailedPrecondition || got.Message() != native.Message() {
+		t.Fatalf("gateway status = %v", got)
+	}
+	details := got.Details()
+	if len(details) != 2 {
+		t.Fatalf("gateway details = %v", details)
+	}
+	badRequest, ok := details[0].(*errdetails.BadRequest)
+	if !ok || !proto.Equal(badRequest, publicDetail) {
+		t.Fatalf("validation detail = %v", details[0])
+	}
+	errorInfo, ok := details[1].(*errdetails.ErrorInfo)
+	if !ok || errorInfo.Reason != "ORDER_INACTIVE" || errorInfo.Metadata["err_stack"] != "" {
+		t.Fatalf("error info = %v", details[1])
+	}
+}
+
 //go:noinline
 func forwardRoundTripError(err error) error {
 	if err == nil {
@@ -1175,6 +1293,7 @@ func TestBuilderHTTPRetriesIdempotentRequests(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":503,"reason":"UNAVAILABLE","message":"warming up"}`))
 			return
 		}
+		w.WriteHeader(nethttp.StatusCreated)
 		_, _ = w.Write([]byte("{}"))
 	}))
 	defer server.Close()
@@ -1202,7 +1321,7 @@ func TestBuilderHTTPRetriesIdempotentRequests(t *testing.T) {
 	expected := []map[string]any{
 		{"code": 503, "reason": "UNAVAILABLE", "attempt": 1, "attempts": nil, "result": nil},
 		{"code": 503, "reason": "UNAVAILABLE", "attempt": 2, "attempts": nil, "result": nil},
-		{"code": 200, "attempt": 3, "attempts": 3, "result": "success"},
+		{"code": 201, "attempt": 3, "attempts": 3, "result": "success"},
 		{"code": 503, "reason": "UNAVAILABLE", "attempt": 1, "attempts": 1, "result": "failure"},
 	}
 	for _, fields := range expected {
@@ -1239,7 +1358,7 @@ func TestBuilderHTTPRetriesIdempotentRequests(t *testing.T) {
 	}
 	// 每次尝试计入 client_requests_*，逻辑调用只在重试外层记一次最终结果。
 	attempts, calls := clientCodeCounts(t, builder, "client_requests_code_total"), clientCodeCounts(t, builder, "client_calls_code_total")
-	if attempts["503"] != 3 || attempts["200"] != 1 || calls["200"] != 1 || calls["503"] != 1 {
+	if attempts["503"] != 3 || attempts["201"] != 1 || calls["201"] != 1 || calls["503"] != 1 {
 		t.Fatalf("attempts=%v calls=%v", attempts, calls)
 	}
 }

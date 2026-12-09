@@ -199,7 +199,7 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 }
 
 func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, error) {
-	var wire struct {
+	var wire *struct {
 		Code     *int              `json:"code"`
 		Message  string            `json:"message"`
 		Data     json.RawMessage   `json:"data"`
@@ -209,7 +209,10 @@ func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, err
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return nil, err
 	}
-	se := errors.New(res.StatusCode, wire.Reason, wire.Message).WithMetadata(wire.Metadata)
+	if wire == nil {
+		return nil, fmt.Errorf("http error response is null")
+	}
+	se := errors.NewHTTPResponseError(res.StatusCode, wire.Reason, wire.Message).WithMetadata(wire.Metadata)
 	// 仅当顶层字段缺失时读旧字段，显式的 0 和 null 保持原义。
 	if wire.Code != nil {
 		se = se.WithReasonCode(*wire.Code)
