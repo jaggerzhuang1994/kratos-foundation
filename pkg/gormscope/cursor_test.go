@@ -2,6 +2,7 @@ package gormscope
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,66 @@ func TestCursorPaginationHandlesMixedDirections(t *testing.T) {
 	}
 }
 
+func TestTimeCursorPagination(t *testing.T) {
+	t.Parallel()
+
+	second := time.Unix(1700000000, 0).UTC()
+	fraction := second.Add(123456789 * time.Nanosecond)
+	for _, tc := range []struct {
+		name       string
+		key        SortKey
+		at         time.Time
+		step       time.Duration
+		wantCursor string
+		wantIDs    []uint64
+	}{
+		{"seconds asc", TimeAscSortKey("created_at"), second, time.Second, "1700000000|1", []uint64{1, 2, 3}},
+		{"seconds desc", TimeDescSortKey("created_at"), second, time.Second, "1700000001|3", []uint64{3, 1, 2}},
+		{"nano asc", TimeNanoAscSortKey("created_at"), fraction, time.Nanosecond, "1700000000123456789|1", []uint64{1, 2, 3}},
+		{"nano desc", TimeNanoDescSortKey("created_at"), fraction, time.Nanosecond, "1700000000123456790|3", []uint64{3, 1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestDB(t).WithContext(t.Context())
+			if err := db.AutoMigrate(&scopeRecord{}); err != nil {
+				t.Fatal(err)
+			}
+			records := []scopeRecord{
+				{ID: 1, CreatedAt: tc.at},
+				{ID: 2, CreatedAt: tc.at},
+				{ID: 3, CreatedAt: tc.at.Add(tc.step)},
+			}
+			if err := db.Create(&records).Error; err != nil {
+				t.Fatal(err)
+			}
+			keys := SortKeys{tc.key, NumberAscSortKey("id")}
+			var cursor string
+			var ids []uint64
+			for page := 0; page <= len(records); page++ {
+				var rows []scopeRecord
+				if err := db.Scopes(ScopeFromSortKey(&cursor, keys, "|")).Limit(1).Find(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) == 0 {
+					break
+				}
+				ids = append(ids, rows[0].ID)
+				next, err := keys.GetSortKey(rows[0], "|")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if page == 0 && next != tc.wantCursor {
+					t.Fatalf("first cursor = %q, want %q", next, tc.wantCursor)
+				}
+				cursor = next
+			}
+			if !slices.Equal(ids, tc.wantIDs) {
+				t.Fatalf("paged IDs = %v, want %v", ids, tc.wantIDs)
+			}
+		})
+	}
+}
+
 func TestCursorEncodesTimeNumberAndStringValues(t *testing.T) {
 	t.Parallel()
 
@@ -92,7 +153,7 @@ func TestCursorEncodesTimeNumberAndStringValues(t *testing.T) {
 	}
 	createdAt := time.Unix(1700000000, 123456789).UTC()
 	keys := SortKeys{
-		TimeAscSortKey("created_at"),
+		TimeNanoAscSortKey("created_at"),
 		NumberDescSortKey("amount"),
 		StringAscSortKey("name"),
 	}
@@ -130,6 +191,32 @@ func TestGetSortKeyRejectsInvalidModelsFieldsAndValues(t *testing.T) {
 	}
 	if _, err := (SortKeys{NumberAscSortKey("id")}).GetSortKey(make(chan int), ":"); err == nil || !strings.Contains(err.Error(), "parse cursor model") {
 		t.Fatalf("unparseable model error = %v", err)
+	}
+}
+
+func TestScopeFromSortKeySkipsEmptyKeys(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	if err := db.AutoMigrate(&scopeRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]scopeRecord{{ID: 1}, {ID: 2}, {ID: 3}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ignored := "not:a:cursor"
+	for _, keys := range []SortKeys{nil, {}} {
+		for _, cursor := range []*string{nil, &ignored} {
+			var rows []scopeRecord
+			err := db.Where("id > ?", 1).Order("id DESC").
+				Scopes(ScopeFromSortKey(cursor, keys, "")).Find(&rows).Error
+			if err != nil || !slices.Equal(recordIDs(rows), []uint64{3, 2}) {
+				t.Fatalf("keys=%#v cursor=%v: IDs=%v err=%v", keys, cursor, recordIDs(rows), err)
+			}
+		}
+		if _, err := keys.GetSortKey(scopeRecord{ID: 1}, ":"); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("GetSortKey with no keys: %v", err)
+		}
 	}
 }
 
@@ -189,6 +276,7 @@ func TestCursorScopesRejectKeyShapeValueCountAndDecodeErrors(t *testing.T) {
 
 // 游标来自客户端，任意内容只能被拒绝或转成参数化条件，不能 panic。
 func FuzzScopeFromSortKeyHandlesUntrustedCursor(f *testing.F) {
+	f.Add("1700000000|42|abc")
 	f.Add("1700000000000000000|42|abc")
 	f.Add("x|1e1000000|")
 	f.Add("||||")

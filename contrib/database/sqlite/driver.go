@@ -13,7 +13,7 @@ import (
 const DriverName = "sqlite3"
 
 func init() {
-	database.MustRegisterDriver(DriverName, newConnection)
+	database.MustRegisterDriverWithClassifier(DriverName, newConnection, classifyError)
 }
 
 func newConnection(config database.DriverConfig) (database.DriverConnection, error) {

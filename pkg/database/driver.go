@@ -32,10 +32,12 @@ type DriverConnection struct {
 type DriverFactory func(DriverConfig) (DriverConnection, error)
 
 type driverRegistry struct {
-	// mu 保护工厂注册表和冻结状态。
+	// mu 保护驱动注册表和冻结状态。
 	mu sync.RWMutex
 	// factories 按驱动名称保存的无状态工厂。
 	factories map[string]DriverFactory
+	// classifiers 仅在驱动注册成功时追加，已发布的元素不会被修改。
+	classifiers []ErrorClassifier
 	// frozen 取得快照后禁止继续注册。
 	frozen bool
 }
@@ -50,7 +52,7 @@ func normalizeDriverName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
-func (r *driverRegistry) register(name string, factory DriverFactory) error {
+func (r *driverRegistry) register(name string, factory DriverFactory, classify ErrorClassifier) error {
 	name = normalizeDriverName(name)
 	if name == "" {
 		return errors.New("database driver name is empty")
@@ -68,7 +70,17 @@ func (r *driverRegistry) register(name string, factory DriverFactory) error {
 		return fmt.Errorf("database driver %q is already registered", name)
 	}
 	r.factories[name] = factory
+	if classify != nil {
+		r.classifiers = append(r.classifiers, classify)
+	}
 	return nil
+}
+
+// 只读取已注册的分类器，保持注册表可用，调用驱动代码时不持锁。
+func (r *driverRegistry) errorClassifiers() []ErrorClassifier {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clip(r.classifiers)
 }
 
 func (r *driverRegistry) names() []string {
@@ -93,16 +105,23 @@ func (r *driverRegistry) snapshotAndFreeze() map[string]DriverFactory {
 
 // RegisterDriver 注册数据库驱动工厂。首次构造 Manager 后注册表会被冻结。
 func RegisterDriver(name string, factory DriverFactory) error {
-	if err := databaseDrivers.register(name, factory); err != nil {
-		return err
-	}
-	// contrib init 也使用此入口；登记工厂不执行日志或其他 I/O。
-	return nil
+	return RegisterDriverWithClassifier(name, factory, nil)
+}
+
+// RegisterDriverWithClassifier 同时注册驱动工厂和可选的无状态错误分类器。
+// 注册失败时两者都不会生效。首次构造 Manager 后禁止继续注册。
+func RegisterDriverWithClassifier(name string, factory DriverFactory, classify ErrorClassifier) error {
+	return databaseDrivers.register(name, factory, classify)
 }
 
 // MustRegisterDriver 注册数据库驱动工厂，注册失败时 panic，适合驱动包的 init 使用。
 func MustRegisterDriver(name string, factory DriverFactory) {
-	if err := RegisterDriver(name, factory); err != nil {
+	MustRegisterDriverWithClassifier(name, factory, nil)
+}
+
+// MustRegisterDriverWithClassifier 用于驱动包的 init，注册失败时 panic。
+func MustRegisterDriverWithClassifier(name string, factory DriverFactory, classify ErrorClassifier) {
+	if err := RegisterDriverWithClassifier(name, factory, classify); err != nil {
 		panic(err)
 	}
 }

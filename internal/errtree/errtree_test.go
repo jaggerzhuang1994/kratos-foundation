@@ -41,6 +41,20 @@ func (e *panickingNilError) Unwrap() error {
 	return nil
 }
 
+func TestAnySkipsNilNodesAndStopsAtMatch(t *testing.T) {
+	var typedNil *panickingNilError
+	tree := multiError{nil, typedNil, fmt.Errorf("wrapped: %w", context.Canceled), context.DeadlineExceeded}
+	ok := Any(tree, func(node error) bool {
+		if IsNil(node) || node == context.DeadlineExceeded {
+			t.Fatalf("unexpected node %T", node)
+		}
+		return node == context.Canceled
+	})
+	if !ok {
+		t.Fatal("missed nested error")
+	}
+}
+
 func TestIsSkipsTypedNilNodes(t *testing.T) {
 	var typedNil *panickingNilError
 	if !Is(nil, nil) || !Is(typedNil, nil) || Is(errors.New("x"), nil) {
