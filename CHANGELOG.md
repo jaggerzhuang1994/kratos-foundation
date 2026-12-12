@@ -61,6 +61,10 @@
 - **observability**：保留 HTTP 与 gRPC 多跳错误信息（`0b10b53`）
 - **observability**：关联请求重试结果与队列写回失败（`8b5eacc`）
 
+**文档**
+
+- **changelog**：prepare v2.17.0 release notes（`739065c`）
+
 **测试**
 
 - **http**：检查截断响应测试的资源关闭（`3f5f492`）
