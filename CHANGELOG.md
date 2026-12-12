@@ -54,6 +54,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.18.0 release notes（`4307a8b`）
 - **changelog**：refresh commit records after v2.17.1（`a9a2148`）
 
 **测试**
