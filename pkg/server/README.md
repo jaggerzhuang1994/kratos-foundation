@@ -434,6 +434,26 @@ flowchart TD
     Q --> R([返回结果并释放 Context])
 ```
 
+## 自定义管理 HTTP 路由
+
+需要根据实际注册的 HTTP / gRPC 端点生成管理响应时，可空导入第三方插件的 `autoinstall` 包，或在 Boot 中使用 `spec.Use(...)`。插件在 `NewRuntime` 内同步读取当前实例的端点，然后登记 handler。见[插件契约](../plugin/README.md)。
+
+在业务 Boot 中可以向 `*bootstrap.Spec` 或 `*server.Spec` 登记标准库 `net/http.Handler`。例如调用方提供 `routesHandler`，用于返回本实例实际支持的路由清单。
+
+```go
+func registerRoutes(spec *bootstrap.Spec, routesHandler http.Handler) {
+    spec.Management().Handle(http.MethodGet, "/management/routes", routesHandler)
+}
+```
+
+自定义路由使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。相同地址上的健康探针、metrics、pprof 与自定义路由共享一个监听。即使关闭业务 HTTP、metrics 和健康检查，只要声明了自定义路由，框架就会创建该管理监听。声明自定义路由时，空地址或与启用的业务 HTTP 相同的地址会导致构造失败。
+
+每条路由按 HTTP 方法和绝对路径精确匹配，查询参数交给 handler。`GET` 同时支持 `HEAD`，显式登记的 `HEAD` 优先。路径已存在但方法不匹配时返回 405 和 `Allow`。重复声明同一方法和路径、占用同一监听上已启用的内置端点路径（含 pprof 子路径），都会让 `NewRuntime` 返回错误。
+
+handler 由应用持有，应支持并发调用。传入 nil 接口、空指针（如 `(*http.ServeMux)(nil)`）或空函数时，`NewRuntime` 会返回错误。该检查同样适用于插件通过 `host.HandleManagement` 登记的路由。
+
+管理监听独立于业务 path prefix、中间件、鉴权、TLS 和服务发现。部署方负责限制访问范围，handler 自行实现所需的鉴权。路由在启动时组装，变更需重启。
+
 ## 默认健康检查
 
 默认在独立管理端口 `0.0.0.0:8001` 提供 `GET/HEAD /healthz` 和 `GET/HEAD /readyz`（与 `/metrics` 共享，业务 HTTP 关闭时仍启动）；`health.addr` 显式设为空字符串时挂回业务 HTTP。成功返回 200，未就绪返回

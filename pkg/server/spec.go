@@ -9,6 +9,7 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport/grpc"
 	"github.com/go-kratos/kratos/v2/transport/http"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
@@ -61,6 +62,10 @@ type Spec struct {
 	http httpSpec
 	// grpc 构造期收集的 gRPC 注册信息。
 	grpc grpcSpec
+	// management 只挂载到独立管理监听的应用路由。
+	management ManagementBuilder
+	// plugins 由 NewRuntime 在业务端点组装完成后按声明顺序安装。
+	plugins []plugin.Installer
 	// health 构造期收集的就绪检查。
 	health HealthBuilder
 }

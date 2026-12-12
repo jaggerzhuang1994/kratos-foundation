@@ -4,12 +4,37 @@
 
 ## 计划中
 
+### 新增
+
+- `spec.Management().Handle(method, path, handler)` 支持在独立管理端口声明 [HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。传入 nil 接口、空指针或空函数作为 handler 时，`NewRuntime` 返回错误。
+- `spec.Use(...)` 支持按应用安装第三方服务器插件。插件可读取已注册的 gRPC service、业务端点及 protobuf options，在同一次组装中声明管理路由。见[插件契约](pkg/plugin/README.md)。
+- 第三方库可在独立的 `autoinstall` 包中调用 `plugin.Register`。业务入口空导入后，每个服务器实例都会用自己的端点快照安装插件。见[路由清单接入示例](examples/routeplugin/README.md)。
+
+### 升级风险
+
+- 仅升级依赖不会新增自定义路由。应用或插件声明管理路由后，即使关闭业务 HTTP 和 metrics，框架也会监听 `server.http.metrics.addr`（默认 `0.0.0.0:8001`）。该端口不继承业务鉴权、TLS 或中间件，部署时请限制访问范围。地址为空或与启用的业务 HTTP 监听相同时，组装失败。
+
+> 提交记录中的 WebSocket 升级已在 v2.16.1 生效，本次合并未改变 WebSocket 依赖版本或握手行为。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**新增**
+
+- **plugin**：支持通过空导入自动安装服务器插件（`ee401a2`）
+- **plugin**：支持按应用安装插件并读取业务端点的 proto 声明（`68f69cf`）
+- **server**：支持在独立管理监听注册 HTTP 路由（`147dbfa`）
+
+**修复**
+
+- **server**：在组装管理路由时拒绝带类型的空指针处理器（`d86a76c`）
+- **server**：升级 WebSocket 依赖并记录握手兼容性变化（`8fbc236`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.17.1（`a9a2148`）
 <!-- changelog:auto:end -->
 
 ## v2.17.1（2026-12-12）

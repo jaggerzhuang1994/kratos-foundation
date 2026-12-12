@@ -7,6 +7,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/config"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/job"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/kafka"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/plugin"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/server"
 )
 
@@ -53,6 +54,17 @@ func (s *Spec) HTTP() server.HTTPBuilder {
 // GRPC 返回业务 gRPC 声明；有效服务注册默认启用，显式配置优先。
 func (s *Spec) GRPC() server.GRPCBuilder {
 	return s.server.GRPC()
+}
+
+// Management 返回独立管理 HTTP 监听的路由声明。
+func (s *Spec) Management() *server.ManagementBuilder {
+	return s.server.Management()
+}
+
+// Use 为当前应用声明服务器组装插件，由 NewServerBootstrap 在业务 Boot 完成后安装。
+func (s *Spec) Use(installers ...plugin.Installer) *Spec {
+	s.server.Use(installers...)
+	return s
 }
 
 // Http 是 HTTP 的兼容别名，与 server.Spec 的命名不一致，新代码使用 HTTP。

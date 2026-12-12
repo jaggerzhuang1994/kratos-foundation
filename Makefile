@@ -7,6 +7,7 @@ TOOLS_DIR ?= $(CURDIR)/tools
 # protoc 与 protoc-gen-go 版本写入生成文件头，升级会改写全部 *.pb.go。
 PROTOC_VERSION ?= 35.1
 PROTOC_GEN_GO_VERSION ?= v1.32.0
+PROTOC_GEN_GO_GRPC_VERSION ?= v1.3.0
 PROTOC_GEN_VALIDATE_VERSION ?= v1.3.3
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GOVULNCHECK_VERSION ?= v1.9.0
@@ -52,7 +53,7 @@ help: ## 列出常用命令
 
 # ==================== 工具安装 ====================
 .PHONY: init reinstall-tools install-protoc
-init: install-protoc $(TOOLS_DIR)/protoc-gen-go $(TOOLS_DIR)/protoc-gen-validate $(GOLANGCI_LINT) $(GOVULNCHECK) ## 安装全部开发工具到 tools/（已存在则跳过）
+init: install-protoc $(TOOLS_DIR)/protoc-gen-go $(TOOLS_DIR)/protoc-gen-go-grpc $(TOOLS_DIR)/protoc-gen-validate $(GOLANGCI_LINT) $(GOVULNCHECK) ## 安装全部开发工具到 tools/（已存在则跳过）
 
 reinstall-tools: ## 按当前版本变量重新安装全部工具（修改版本号后执行）
 	rm -rf "$(TOOLS_DIR)"
@@ -61,6 +62,8 @@ reinstall-tools: ## 按当前版本变量重新安装全部工具（修改版本
 # 工具以文件为目标：已存在时不重复下载；升级版本需执行 reinstall-tools。
 $(TOOLS_DIR)/protoc-gen-go:
 	GOBIN="$(TOOLS_DIR)" go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+$(TOOLS_DIR)/protoc-gen-go-grpc:
+	GOBIN="$(TOOLS_DIR)" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 $(TOOLS_DIR)/protoc-gen-validate:
 	GOBIN="$(TOOLS_DIR)" go install github.com/envoyproxy/protoc-gen-validate@$(PROTOC_GEN_VALIDATE_VERSION)
 $(GOLANGCI_LINT):
@@ -84,13 +87,16 @@ install-protoc: ## 下载并缓存指定版本的 protoc（版本一致时跳过
 # ==================== 代码生成 ====================
 .PHONY: proto generate
 # 仓库内插件每次从当前源码构建，避免复用 PATH 中的旧版本；生成前清理受控产物，防止残留幽灵文件。
-proto: install-protoc $(TOOLS_DIR)/protoc-gen-go $(TOOLS_DIR)/protoc-gen-validate ## 生成内部 proto 代码与 config.schema.json
+proto: install-protoc $(TOOLS_DIR)/protoc-gen-go $(TOOLS_DIR)/protoc-gen-go-grpc $(TOOLS_DIR)/protoc-gen-validate ## 生成内部 proto 代码与 config.schema.json
 	@set -eu; \
 	(cd cmd/protoc-gen-kratos-foundation-errors-v2 && go build -o "$(TOOLS_DIR)/protoc-gen-kratos-foundation-errors-v2" .); \
 	(cd cmd/protoc-gen-jsonschema && go build -o "$(TOOLS_DIR)/protoc-gen-jsonschema" .); \
 	find ./proto -type f \( -name '*.pb.go' -o -name '*.pb.validate.go' \) -delete; \
 	"$(PROTOC)" --proto_path=./third_party \
 		--go_out=. --go_opt=module=github.com/jaggerzhuang1994/kratos-foundation/v2 third_party/pubg/jsonschema.proto; \
+	"$(PROTOC)" -I examples/routeplugin -I examples/routeplugin/testdata -I third_party \
+		--go_out=. --go_opt=module=github.com/jaggerzhuang1994/kratos-foundation/v2 \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/jaggerzhuang1994/kratos-foundation/v2 gatewaypb/options.proto routefixture/contract.proto; \
 	"$(PROTOC)" --proto_path=./proto --proto_path=./third_party \
 		--go_out=paths=source_relative:$(PROTO_OUT) \
 		--kratos-foundation-errors-v2_out=paths=source_relative:$(PROTO_OUT) \

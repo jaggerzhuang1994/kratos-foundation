@@ -12,6 +12,7 @@
 
 | 领域 | 包 | 提供的能力 |
 | --- | --- | --- |
+| 第三方插件 | [`plugin`](pkg/plugin/README.md) | 业务入口可空导入插件，也可用 `spec.Use` 按应用安装。插件可读取已注册端点和 proto options，并添加管理 HTTP 路由 |
 | 应用 | [`app`](pkg/app/README.md)、[`bootstrap`](pkg/bootstrap/README.md) | 统一启动/停止、信号与停机预算、启动失败回滚、Runtime panic 防护、服务注册；`BaseProviderSet` 一次装配全部基础组件 |
 | 配置 | [`config`](pkg/config/README.md)、[`contrib/config`](contrib/config) | 文件 / Consul / 文本源合并、环境变量模板、强类型解码、按 key 订阅热更新 |
 | 日志 | [`log`](pkg/log/README.md) | 结构化日志、模块级别策略、文件轮转、请求级 debug、caller 定位；生产环境默认脱敏诊断字段 |
@@ -185,6 +186,7 @@ return errors.New(http.StatusConflict, "ORDER_PAID", "order already paid").WithC
 ## 部署与监控
 
 - 健康检查：`/healthz` 表示进程存活，`/readyz` 表示应用已启动完成、依赖检查通过且未在停机；gRPC 健康检查空服务名对应就绪，`liveness` 对应存活。可通过 `server.http.health.addr` 独立管理端口。
+- 业务可通过 `spec.Management().Handle(...)` 向独立管理监听添加 HTTP 路由，例如只供网关读取的路由清单。见[管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
 - 平滑停机：收到 SIGTERM 后先撤销就绪，等待 `server.stop_delay` 让流量摘除，再在 `app.stop_timeout` 预算内停止各运行时。Kubernetes 的 `terminationGracePeriodSeconds` 应大于 `stop_timeout`。
 - 监控：[observability](observability/README.md) 提供 Grafana 面板、Prometheus 告警与 recording rules 及接入说明。
 - TLS/mTLS 由网关或 Service Mesh 终止，框架监听默认明文，只能部署在受信任网络。

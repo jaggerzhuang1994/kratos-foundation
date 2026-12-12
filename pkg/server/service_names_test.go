@@ -242,7 +242,7 @@ func TestCollectGRPCServiceNamesSkipsFrameworkServices(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "orders.v1.OrderService") {
 		t.Fatalf("version directory error = %v", err)
 	}
-	if byService["wallet_service.WalletInnerService"] != "wallet_service" {
+	if byService["wallet_service.WalletInnerService"].name != "wallet_service" {
 		t.Fatalf("service names = %v", byService)
 	}
 	for _, framework := range []string{"grpc.health.v1.Health", "kratos.api.Metadata"} {

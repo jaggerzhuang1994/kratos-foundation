@@ -121,6 +121,7 @@ server:
       # Metrics 路由路径 [默认: /metrics]
       path: /metrics
       # 管理监听地址 [默认: 0.0.0.0:8001；需重启]；显式空值 "" 复用业务 HTTP
+      # Management().Handle 注册的路由也使用此地址，即使禁用 metrics 也生效。注册时须指定独立地址或使用默认值。
       # addr: 0.0.0.0:8001
     # HTTP 健康检查 [需重启]；独立于业务 path_prefix、Filter 和鉴权
     health:
