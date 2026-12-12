@@ -446,11 +446,13 @@ func registerRoutes(spec *bootstrap.Spec, routesHandler http.Handler) {
 }
 ```
 
-自定义路由使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。相同地址上的健康探针、metrics、pprof 与自定义路由共享一个监听。即使关闭业务 HTTP、metrics 和健康检查，只要声明了自定义路由，框架就会创建该管理监听。声明自定义路由时，空地址或与启用的业务 HTTP 相同的地址会导致构造失败。已有部署使用默认值即可。
+自定义路由使用 `server.http.metrics.addr`，默认 `0.0.0.0:8001`。相同地址上的健康探针、metrics、pprof 与自定义路由共享一个监听。即使关闭业务 HTTP、metrics 和健康检查，只要声明了自定义路由，框架就会创建该管理监听。声明自定义路由时，空地址或与启用的业务 HTTP 相同的地址会导致构造失败。
 
 每条路由按 HTTP 方法和绝对路径精确匹配，查询参数交给 handler。`GET` 同时支持 `HEAD`，显式登记的 `HEAD` 优先。路径已存在但方法不匹配时返回 405 和 `Allow`。重复声明同一方法和路径、占用同一监听上已启用的内置端点路径（含 pprof 子路径），都会让 `NewRuntime` 返回错误。
 
-管理监听独立于业务 path prefix、中间件、鉴权、TLS 和服务发现。部署方负责限制访问范围，handler 自行实现所需的鉴权。路由在启动时组装，变更需重启。handler 由应用持有，应支持并发调用。
+handler 由应用持有，应支持并发调用。传入 nil 接口、空指针（如 `(*http.ServeMux)(nil)`）或空函数时，`NewRuntime` 会返回错误。该检查同样适用于插件通过 `host.HandleManagement` 登记的路由。
+
+管理监听独立于业务 path prefix、中间件、鉴权、TLS 和服务发现。部署方负责限制访问范围，handler 自行实现所需的鉴权。路由在启动时组装，变更需重启。
 
 ## 默认健康检查
 

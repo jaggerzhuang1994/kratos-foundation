@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -23,7 +24,7 @@ type managementRoute struct {
 func (s *Spec) Management() *ManagementBuilder { return &s.management }
 
 // Handle 声明一个精确匹配方法与绝对路径的管理端点。GET 也处理 HEAD，除非显式声明 HEAD。
-// NewRuntime 在构造时检查声明和监听冲突。handler 由应用提供，须支持并发请求。
+// NewRuntime 在构造时检查声明和监听冲突。handler 由应用提供，不能为 nil，须支持并发请求。
 func (b *ManagementBuilder) Handle(method, path string, handler http.Handler) *ManagementBuilder {
 	b.routes = append(b.routes, managementRoute{method, path, handler})
 	return b
@@ -43,7 +44,9 @@ func buildManagementHandler(routes []managementRoute, addr string, builtin []reg
 			uri.Path != path || strings.ContainsAny(path, " ?#") {
 			return nil, nil, fmt.Errorf("invalid management path %q", path)
 		}
-		if fn, ok := route.handler.(http.HandlerFunc); route.handler == nil || (ok && fn == nil) {
+		// 空指针和空函数装入 http.Handler 接口后，接口本身不再等于 nil。
+		handler := reflect.ValueOf(route.handler)
+		if !handler.IsValid() || (handler.Kind() == reflect.Pointer || handler.Kind() == reflect.Func) && handler.IsNil() {
 			return nil, nil, fmt.Errorf("nil management handler for %s %s", route.method, path)
 		}
 		for _, endpoint := range builtin {

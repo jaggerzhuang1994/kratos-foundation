@@ -71,6 +71,8 @@ func TestManagementRejectsInvalidDeclarationsAndListenerConflicts(t *testing.T) 
 		{"query", "GET", "/a?", ":8001", handler, false, "path"},
 		{"nil handler", "GET", "/a", ":8001", nil, false, "nil"},
 		{"nil func", "GET", "/a", ":8001", http.HandlerFunc(nil), false, "nil"},
+		{"nil pointer", "GET", "/a", ":8001", (*http.ServeMux)(nil), false, "nil management handler for GET /a"},
+		{"non-nil pointer", "GET", "/a", ":8001", http.NewServeMux(), false, ""},
 		{"duplicate", "GET", "/a", ":8001", handler, true, "duplicate"},
 		{"empty address", "GET", "/a", "", handler, false, "dedicated"},
 		{"business address", "GET", "/a", ":8000", handler, false, "dedicated"},
