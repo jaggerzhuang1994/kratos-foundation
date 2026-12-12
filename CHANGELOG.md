@@ -37,6 +37,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.17.1 release notes（`ace21ac`）
 - **changelog**：refresh commit records after v2.17.0（`f67af75`）
 <!-- changelog:auto:end -->
 
