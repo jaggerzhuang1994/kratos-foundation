@@ -8,6 +8,27 @@
 
 运行期旧连接失效后，由 `database/sql` 剔除并通过同一个池建立新连接。新增重试仅发生在物理建连阶段，不重放 SQL 或事务；当前操作的执行错误仍交给调用方处理。cleanup 关闭连接池后不会重新打开。
 
+## 识别约束错误
+
+将驱动作为普通包导入即可调用下列函数，原有的驱动注册仍会执行。判断只读取错误链，无需数据库连接，也无需更改 `database.gorm.translate_error`。
+
+```go
+import "github.com/jaggerzhuang1994/kratos-foundation/v2/contrib/database/mysql"
+```
+
+| 函数 | 适用情况 | GORM 错误 | MySQL 错误码 |
+| --- | --- | --- | --- |
+| `mysql.IsDuplicateKey(err)` | 主键或唯一索引值重复 | `gorm.ErrDuplicatedKey` | 1062、1022、1169、1586 |
+| `mysql.IsDuplicateIndexName(err)` | 创建索引时名称重复 | 无对应翻译 | 1061 |
+| `mysql.IsForeignKeyViolation(err)` | 父行缺失或仍被引用 | `gorm.ErrForeignKeyViolated` | 1451、1452、1216、1217 |
+| `mysql.IsCheckConstraintViolation(err)` | 违反 CHECK 约束 | `gorm.ErrCheckConstraintViolated` | 3819 |
+
+函数同时识别 GORM 错误和 MySQL 驱动的[结构化编号](https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html)，支持 `%w` 包装与 `errors.Join`。聚合错误中任一分支命中就返回 `true`，调用方仍须处理其他故障。空错误或只有报错文本时返回 `false`。
+
+主键和多个唯一索引可能共用错误码，翻译后也可能只剩 GORM 错误。若要将某个业务键重复视为幂等成功，应按该键回查并核对业务数据。以上函数不解析错误文本，也不推断具体索引名。
+
+## 建连重试流程
+
 ```mermaid
 flowchart LR
     A[连接池需要物理连接] --> B[Connector.Connect]

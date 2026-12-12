@@ -26,6 +26,8 @@
 
 `contrib/` 提供可选的第三方实现（MySQL、SQLite、Consul、阿里云 OSS、Redis 锁、队列存储），按需空导入。完整包分类见 [pkg/README.md](pkg/README.md)。
 
+使用 GORM 时按列精度选择[秒级或纳秒级时间游标](pkg/gormscope/README.md#时间精度与升级)。[MySQL 约束错误判断函数](contrib/database/mysql/README.md#识别约束错误) 兼容 `translate_error` 的两种设置。
+
 ## 快速开始
 
 ### 1. 组装应用

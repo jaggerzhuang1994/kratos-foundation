@@ -47,7 +47,7 @@ db.Scopes(gormscope.Like("name", pattern))
 
 ### 时间范围
 
-`TimeBetween` 使用包含端点的 `>=` 和 `<=`。任一边界可以为 `nil`；两者都为 `nil` 时不添加条件。
+`TimeBetween` 接受两个 `*time.Time`，使用包含端点的 `>=` 和 `<=`。任一边界可以为 `nil`，两者都为 `nil` 时不添加条件。请求若使用 Unix 秒，在入口用 `time.Unix(seconds, 0)` 转换非空值。显式传入的 `0` 代表 Unix 纪元。游标精度不会改变过滤边界。
 
 ```go
 db.Scopes(gormscope.TimeBetween("created_at", &begin, nil))
@@ -77,7 +77,7 @@ type User struct {
 }
 
 keys := gormscope.SortKeys{
-    gormscope.TimeDescSortKey("users.created_at"),
+    gormscope.TimeDescSortKey("users.created_at"), // 该列只存整秒
     gormscope.NumberDescSortKey("users.score"),
     gormscope.NumberAscSortKey("users.id"), // 唯一尾键
 }
@@ -103,14 +103,27 @@ if len(users) > 0 {
 }
 ```
 
-`ScopeFromSortKey` 的 cursor 为 `nil` 或空字符串时只添加排序，不添加游标边界。非空 cursor 必须具有与 `SortKeys` 相同数量的值。
+`ScopeFromSortKey` 在执行 scope 时读取游标。游标为 `nil` 或空字符串时只添加排序。非空游标必须具有与 `SortKeys` 相同数量的值。排序键列表和分隔符始终不能为空。按主键查单条记录而无需排序时，直接跳过该 scope。
+
+### 时间精度与升级
+
+同一个接口生成和解析游标时必须使用相同的单位。时间键接受 `time.Time` 或非空 `*time.Time`，按选定的单位编码成十进制整数，解码后以 UTC 绑定查询参数。框架不会按位数猜测单位。
+
+| 排序列 | 升序 / 降序 | 以时间降序、ID 升序为例 |
+| --- | --- | --- |
+| 只存整秒 | `TimeAscSortKey` / `TimeDescSortKey` | `1700000000:42` |
+| 有小数秒，如 MySQL `DATETIME(3)`、`DATETIME(6)` | `TimeNanoAscSortKey` / `TimeNanoDescSortKey` | `1700000000123456000:42` |
+
+秒级键用 `Unix()` 舍去小数秒。若列保留了小数秒，截断后的边界与上一页末行的时间不同，即使追加唯一 ID，降序也可能漏行，升序可能重复。纳秒键使用 `UnixNano()`，时间须在 `int64` 纳秒可表示的范围内。
+
+**从 v2.17.1 及更早的纳秒实现升级**时，已有纳秒游标的接口应将原有时间键换成对应的 `TimeNano*` 键，保留排序方向和分隔符。原本在应用层将秒与纳秒相互转换的接口可使用秒级键并同时去掉单位转换。滚动部署期间，每个实例都应按同一外部格式收发游标。
 
 ### 排序键类型
 
 | 类型 | 值类型 | 排序方向 |
 | --- | --- | --- |
-| `TimeAscSortKey` | `time.Time` 或非空 `*time.Time` | 升序 |
-| `TimeDescSortKey` | `time.Time` 或非空 `*time.Time` | 降序 |
+| `TimeAscSortKey` / `TimeNanoAscSortKey` | `time.Time` 或非空 `*time.Time` | 升序 |
+| `TimeDescSortKey` / `TimeNanoDescSortKey` | `time.Time` 或非空 `*time.Time` | 降序 |
 | `NumberAscSortKey` | Go 整数、无符号整数、浮点数、数值字符串或数值 `fmt.Stringer` | 升序 |
 | `NumberDescSortKey` | Go 整数、无符号整数、浮点数、数值字符串或数值 `fmt.Stringer` | 降序 |
 | `StringAscSortKey` | `string` | 升序 |

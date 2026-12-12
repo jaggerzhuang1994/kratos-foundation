@@ -9,10 +9,13 @@
 - `spec.Management().Handle(method, path, handler)` 支持在独立管理端口声明 [HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。传入 nil 接口、空指针或空函数作为 handler 时，`NewRuntime` 返回错误。
 - `spec.Use(...)` 支持按应用安装第三方服务器插件。插件可读取已注册的 gRPC service、业务端点及 protobuf options，在同一次组装中声明管理路由。见[插件契约](pkg/plugin/README.md)。
 - 第三方库可在独立的 `autoinstall` 包中调用 `plugin.Register`。业务入口空导入后，每个服务器实例都会用自己的端点快照安装插件。见[路由清单接入示例](examples/routeplugin/README.md)。
+- `pkg/gormscope` 新增 `TimeNanoAscSortKey` 和 `TimeNanoDescSortKey`，保留 Unix 纳秒游标格式，适用于含小数秒的排序列。
+- `contrib/database/mysql` 新增 `IsDuplicateKey`、`IsDuplicateIndexName`、`IsForeignKeyViolation` 和 `IsCheckConstraintViolation`，使用 GORM 错误和 MySQL 编号判断约束错误，兼容 `translate_error` 开关。
 
 ### 升级风险
 
 - 仅升级依赖不会新增自定义路由。应用或插件声明管理路由后，即使关闭业务 HTTP 和 metrics，框架也会监听 `server.http.metrics.addr`（默认 `0.0.0.0:8001`）。该端口不继承业务鉴权、TLS 或中间件，部署时请限制访问范围。地址为空或与启用的业务 HTTP 监听相同时，组装失败。
+- **时间游标单位变更**。`TimeAscSortKey` 和 `TimeDescSortKey` 从 Unix 纳秒改为 Unix 秒。保留现有纳秒游标的接口须同步换用对应的 `TimeNano*` 键。新旧单位混用可能漏行或重复，滚动升级时请保持对外单位一致。详见[时间精度与升级](pkg/gormscope/README.md#时间精度与升级)。
 
 > 提交记录中的 WebSocket 升级已在 v2.16.1 生效，本次合并未改变 WebSocket 依赖版本或握手行为。
 

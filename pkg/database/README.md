@@ -17,6 +17,8 @@ import (
 
 空导入触发的 `init()` 向 `pkg/database` 注册无状态工厂，不执行日志 I/O，不会打开连接或访问数据库。连接由 `database.NewManager` 根据配置创建和管理。
 
+MySQL 写入和建索引时，可用 [MySQL 约束错误判断函数](../../contrib/database/mysql/README.md#识别约束错误) 区分主键或唯一索引冲突、索引重名、外键及 CHECK 约束错误。`database.gorm.translate_error` 开启和关闭时使用同一套判断。
+
 配置中的 canonical 驱动名是 `mysql` 和 `sqlite3`；省略 `driver` 时使用 `mysql`：
 
 ```yaml

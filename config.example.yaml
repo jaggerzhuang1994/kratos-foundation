@@ -312,7 +312,8 @@ database:
     # query_fields: false
     # 批量创建大小 [默认: 0]
     # create_batch_size: 100
-    # 是否翻译错误 [默认: false]
+    # 是否将驱动错误翻译为 GORM 错误 [默认: false]
+    # 使用 contrib/database/mysql.IsDuplicateKey 等约束判断函数时，两种设置均可。
     # translate_error: false
     # 是否传播 Unscoped [默认: false]
     # propagate_unscoped: false

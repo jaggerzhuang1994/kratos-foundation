@@ -12,6 +12,14 @@ func TestEverySortKeyDirectionImplementsFieldEncodingAndDecoding(t *testing.T) {
 	t.Parallel()
 
 	at := time.Unix(1700000000, 123).UTC()
+	wantTime := func(want time.Time) func(*testing.T, any) {
+		return func(t *testing.T, value any) {
+			t.Helper()
+			if got, ok := value.(time.Time); !ok || !got.Equal(want) || got.Location() != time.UTC {
+				t.Fatalf("decoded time = %#v, want %v in UTC", value, want)
+			}
+		}
+	}
 	tests := []struct {
 		name        string
 		key         SortKey
@@ -24,25 +32,33 @@ func TestEverySortKeyDirectionImplementsFieldEncodingAndDecoding(t *testing.T) {
 			name:        "time ascending",
 			key:         TimeAscSortKey("created_at"),
 			value:       at,
-			wantEncoded: "1700000000000000123",
+			wantEncoded: "1700000000",
 			ascending:   true,
-			assertValue: func(t *testing.T, value any) {
-				if got, ok := value.(time.Time); !ok || !got.Equal(at) {
-					t.Fatalf("decoded time = %#v", value)
-				}
-			},
+			assertValue: wantTime(at.Truncate(time.Second)),
 		},
 		{
 			name:        "time descending",
 			key:         TimeDescSortKey("created_at"),
 			value:       &at,
+			wantEncoded: "1700000000",
+			ascending:   false,
+			assertValue: wantTime(at.Truncate(time.Second)),
+		},
+		{
+			name:        "nanoseconds ascending",
+			key:         TimeNanoAscSortKey("created_at"),
+			value:       at,
+			wantEncoded: "1700000000000000123",
+			ascending:   true,
+			assertValue: wantTime(at),
+		},
+		{
+			name:        "nanoseconds descending",
+			key:         TimeNanoDescSortKey("created_at"),
+			value:       &at,
 			wantEncoded: "1700000000000000123",
 			ascending:   false,
-			assertValue: func(t *testing.T, value any) {
-				if got, ok := value.(time.Time); !ok || !got.Equal(at) {
-					t.Fatalf("decoded time = %#v", value)
-				}
-			},
+			assertValue: wantTime(at),
 		},
 		{
 			name:        "number ascending",
@@ -169,6 +185,7 @@ func TestSortKeyEncodingRejectsNilWrongTypesAndUnknownKind(t *testing.T) {
 		value any
 	}{
 		{name: "nil time", key: sortKey{kind: timeKind}, value: nilTime},
+		{name: "nil nanosecond time", key: sortKey{kind: timeNanoKind}, value: nilTime},
 		{name: "non-time", key: sortKey{kind: timeKind}, value: int64(1)},
 		{name: "nil number", key: sortKey{kind: numberKind}, value: nil},
 		{name: "non-numeric string", key: sortKey{kind: numberKind}, value: "NaN"},
@@ -191,7 +208,7 @@ func TestSortKeyDecodingCoversBoundariesAndErrors(t *testing.T) {
 	t.Parallel()
 
 	nanoseconds := int64(1700000000123456789)
-	decoded, err := (sortKey{kind: timeKind}).decode(strconv.FormatInt(nanoseconds, 10))
+	decoded, err := (sortKey{kind: timeNanoKind}).decode(strconv.FormatInt(nanoseconds, 10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +231,7 @@ func TestSortKeyDecodingCoversBoundariesAndErrors(t *testing.T) {
 		value string
 	}{
 		{name: "invalid time", key: sortKey{kind: timeKind}, value: "not-a-time"},
+		{name: "nanoseconds overflow", key: sortKey{kind: timeNanoKind}, value: "9223372036854775808"},
 		{name: "invalid number", key: sortKey{kind: numberKind}, value: "NaN"},
 		{name: "unknown kind", key: sortKey{kind: sortKind(255)}, value: "value"},
 	} {

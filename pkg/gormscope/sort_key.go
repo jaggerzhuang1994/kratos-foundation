@@ -22,6 +22,7 @@ type sortKind uint8
 
 const (
 	timeKind sortKind = iota
+	timeNanoKind
 	numberKind
 	stringKind
 )
@@ -35,18 +36,18 @@ func (key sortKey) ascending() bool { return key.direction }
 // encode 按排序键类型编码模型值。
 func (key sortKey) encode(value any) (string, error) {
 	switch key.kind {
-	case timeKind:
-		// 必须保留纳秒：截断到整秒会让同一秒内的多行落在游标条件两侧之外，
-		// 降序分页漏行、升序分页重复返回上一页。
-		switch typed := value.(type) {
-		case time.Time:
-			return strconv.FormatInt(typed.UnixNano(), 10), nil
-		case *time.Time:
-			if typed != nil {
-				return strconv.FormatInt(typed.UnixNano(), 10), nil
-			}
+	case timeKind, timeNanoKind:
+		if ptr, ok := value.(*time.Time); ok && ptr != nil {
+			value = *ptr
 		}
-		return "", fmt.Errorf("expected time.Time, got %T", value)
+		at, ok := value.(time.Time)
+		if !ok {
+			return "", fmt.Errorf("expected time.Time, got %T", value)
+		}
+		if key.kind == timeNanoKind {
+			return strconv.FormatInt(at.UnixNano(), 10), nil
+		}
+		return strconv.FormatInt(at.Unix(), 10), nil
 	case numberKind:
 		return encodeNumber(value)
 	case stringKind:
@@ -63,14 +64,17 @@ func (key sortKey) encode(value any) (string, error) {
 // decode 按排序键类型解码游标值。
 func (key sortKey) decode(value string) (any, error) {
 	switch key.kind {
-	case timeKind:
-		nanoseconds, err := strconv.ParseInt(value, 10, 64)
+	case timeKind, timeNanoKind:
+		timestamp, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
 			return nil, err
 		}
 		// 固定用 UTC 还原：time.Unix 默认返回本地时区，会让按文本比较时间的驱动
 		// （例如 SQLite）的游标边界随进程时区变化。
-		return time.Unix(0, nanoseconds).UTC(), nil
+		if key.kind == timeNanoKind {
+			return time.Unix(0, timestamp).UTC(), nil
+		}
+		return time.Unix(timestamp, 0).UTC(), nil
 	case numberKind:
 		if _, ok := new(big.Rat).SetString(value); !ok {
 			return nil, errors.New("invalid number")
@@ -111,9 +115,17 @@ func encodeNumber(value any) (string, error) {
 	return "", fmt.Errorf("expected numeric value, got %T", value)
 }
 
+// TimeAscSortKey 按时间升序，用 Unix 秒记录游标。含小数秒的列请用 TimeNanoAscSortKey。
 type TimeAscSortKey string
 
+// TimeDescSortKey 按时间降序，用 Unix 秒记录游标。含小数秒的列请用 TimeNanoDescSortKey。
 type TimeDescSortKey string
+
+// TimeNanoAscSortKey 按时间升序，用 Unix 纳秒保留列的小数秒精度。
+type TimeNanoAscSortKey string
+
+// TimeNanoDescSortKey 按时间降序，用 Unix 纳秒保留列的小数秒精度。
+type TimeNanoDescSortKey string
 
 type NumberAscSortKey string
 
@@ -128,6 +140,14 @@ func (key TimeAscSortKey) implementation() sortKey { return sortKey{string(key),
 
 // implementation 返回降序时间键的统一实现。
 func (key TimeDescSortKey) implementation() sortKey { return sortKey{string(key), false, timeKind} }
+
+func (key TimeNanoAscSortKey) implementation() sortKey {
+	return sortKey{string(key), true, timeNanoKind}
+}
+
+func (key TimeNanoDescSortKey) implementation() sortKey {
+	return sortKey{string(key), false, timeNanoKind}
+}
 
 // implementation 返回升序数值键的统一实现。
 func (key NumberAscSortKey) implementation() sortKey {
@@ -178,6 +198,30 @@ func (key TimeDescSortKey) encode(value any) (string, error) {
 
 // decode 解码降序时间游标值。
 func (key TimeDescSortKey) decode(value string) (any, error) {
+	return key.implementation().decode(value)
+}
+
+func (key TimeNanoAscSortKey) field() string { return key.implementation().field() }
+
+func (key TimeNanoAscSortKey) ascending() bool { return key.implementation().ascending() }
+
+func (key TimeNanoAscSortKey) encode(value any) (string, error) {
+	return key.implementation().encode(value)
+}
+
+func (key TimeNanoAscSortKey) decode(value string) (any, error) {
+	return key.implementation().decode(value)
+}
+
+func (key TimeNanoDescSortKey) field() string { return key.implementation().field() }
+
+func (key TimeNanoDescSortKey) ascending() bool { return key.implementation().ascending() }
+
+func (key TimeNanoDescSortKey) encode(value any) (string, error) {
+	return key.implementation().encode(value)
+}
+
+func (key TimeNanoDescSortKey) decode(value string) (any, error) {
 	return key.implementation().decode(value)
 }
 
