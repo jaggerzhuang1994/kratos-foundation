@@ -16,32 +16,37 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func TestConstraintErrors(t *testing.T) {
+func TestMySQLErrorClassification(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
 		name     string
 		match    func(error) bool
+		local    func(error) bool
 		sentinel error
 		numbers  []uint16
 	}{
-		{"duplicate key", IsDuplicateKey, gorm.ErrDuplicatedKey, []uint16{1062, 1022, 1169, 1586}},
-		{"duplicate index name", IsDuplicateIndexName, nil, []uint16{1061}},
-		{"foreign key", IsForeignKeyViolation, gorm.ErrForeignKeyViolated, []uint16{1451, 1452, 1216, 1217}},
-		{"check", IsCheckConstraintViolation, gorm.ErrCheckConstraintViolated, []uint16{3819}},
+		{"duplicate key", database.IsDuplicateKey, IsDuplicateKey, gorm.ErrDuplicatedKey, []uint16{1062, 1022, 1169, 1586}},
+		{"duplicate index name", database.IsDuplicateIndexName, IsDuplicateIndexName, database.ErrDuplicateIndexName, []uint16{1061}},
+		{"foreign key", database.IsForeignKeyViolation, IsForeignKeyViolation, gorm.ErrForeignKeyViolated, []uint16{1451, 1452, 1216, 1217}},
+		{"check", database.IsCheckConstraintViolation, IsCheckConstraintViolation, gorm.ErrCheckConstraintViolated, []uint16{3819}},
+		{"not null", database.IsNotNullViolation, nil, database.ErrNotNullViolation, []uint16{1048}},
+		{"deadlock", database.IsDeadlock, nil, database.ErrDeadlock, []uint16{1213}},
+		{"lock wait timeout", database.IsLockWaitTimeout, nil, database.ErrLockWaitTimeout, []uint16{1205}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var nilDriverError *drivermysql.MySQLError
-			other := &drivermysql.MySQLError{Number: 1213, Message: "Duplicate entry"}
+			other := &drivermysql.MySQLError{Number: 1064, Message: "Duplicate entry"}
 			for _, err := range []error{nil, nilDriverError, other, gorm.ErrRecordNotFound,
 				errors.New("Error 1062: Duplicate entry"), errors.New(gorm.ErrDuplicatedKey.Error()),
 			} {
-				if tc.match(err) {
+				if tc.match(err) || (tc.local != nil && tc.local(err)) {
 					t.Errorf("unexpected match for %T", err)
 				}
 			}
-			for _, sentinel := range []error{gorm.ErrDuplicatedKey, gorm.ErrForeignKeyViolated, gorm.ErrCheckConstraintViolated} {
+			for _, sentinel := range []error{gorm.ErrDuplicatedKey, gorm.ErrForeignKeyViolated, gorm.ErrCheckConstraintViolated,
+				database.ErrDuplicateIndexName, database.ErrNotNullViolation, database.ErrDeadlock, database.ErrLockWaitTimeout} {
 				if tc.match(fmt.Errorf("write: %w", sentinel)) != (sentinel == tc.sentinel) {
 					t.Errorf("incorrect classification for %v", sentinel)
 				}
@@ -52,8 +57,12 @@ func TestConstraintErrors(t *testing.T) {
 					db := &gorm.DB{Config: &gorm.Config{Dialector: gormmysql.Dialector{}, TranslateError: translate}}
 					err := db.AddError(raw)
 					wrapped := fmt.Errorf("write: %w", err)
-					if !tc.match(err) || !tc.match(wrapped) || !tc.match(errors.Join(other, nilDriverError, wrapped)) {
+					joined := errors.Join(other, nilDriverError, wrapped)
+					if !tc.match(err) || !tc.match(wrapped) || !tc.match(joined) || !database.IsError(joined, tc.sentinel) {
 						t.Errorf("missed MySQL %d, translate_error=%t", number, translate)
+					}
+					if tc.local != nil && !tc.local(joined) {
+						t.Errorf("driver-specific matcher missed MySQL %d", number)
 					}
 				}
 			}
@@ -111,12 +120,13 @@ func TestExternalMySQLConstraintErrors(t *testing.T) {
 				translated error
 				match      func(error) bool
 			}{
-				{"primary", "INSERT INTO {table} VALUES (1, 3, NULL)", 1062, gorm.ErrDuplicatedKey, IsDuplicateKey},
-				{"unique", "INSERT INTO {table} VALUES (3, 1, NULL)", 1062, gorm.ErrDuplicatedKey, IsDuplicateKey},
-				{"index name", "ALTER TABLE {table} ADD INDEX uk_code (parent_id)", 1061, nil, IsDuplicateIndexName},
-				{"missing parent", "INSERT INTO {table} VALUES (3, 3, 9)", 1452, gorm.ErrForeignKeyViolated, IsForeignKeyViolation},
-				{"referenced parent", "DELETE FROM {table} WHERE id = 1", 1451, gorm.ErrForeignKeyViolated, IsForeignKeyViolation},
-				{"check", "INSERT INTO {table} VALUES (3, -1, NULL)", 3819, nil, IsCheckConstraintViolation},
+				{"primary", "INSERT INTO {table} VALUES (1, 3, NULL)", 1062, gorm.ErrDuplicatedKey, database.IsDuplicateKey},
+				{"unique", "INSERT INTO {table} VALUES (3, 1, NULL)", 1062, gorm.ErrDuplicatedKey, database.IsDuplicateKey},
+				{"index name", "ALTER TABLE {table} ADD INDEX uk_code (parent_id)", 1061, nil, database.IsDuplicateIndexName},
+				{"missing parent", "INSERT INTO {table} VALUES (3, 3, 9)", 1452, gorm.ErrForeignKeyViolated, database.IsForeignKeyViolation},
+				{"referenced parent", "DELETE FROM {table} WHERE id = 1", 1451, gorm.ErrForeignKeyViolated, database.IsForeignKeyViolation},
+				{"check", "INSERT INTO {table} VALUES (3, -1, NULL)", 3819, nil, database.IsCheckConstraintViolation},
+				{"not null", "INSERT INTO {table} VALUES (3, NULL, NULL)", 1048, nil, database.IsNotNullViolation},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					err := exec(tc.query)
@@ -131,7 +141,7 @@ func TestExternalMySQLConstraintErrors(t *testing.T) {
 					if !tc.match(err) || !tc.match(fmt.Errorf("write: %w", err)) {
 						t.Fatalf("unrecognized constraint error: %v", err)
 					}
-					if IsDuplicateKey(err) != (tc.number == 1062) || IsDuplicateIndexName(err) != (tc.number == 1061) {
+					if database.IsDuplicateKey(err) != (tc.number == 1062) || database.IsDuplicateIndexName(err) != (tc.number == 1061) {
 						t.Fatalf("incorrect duplicate classification: %v", err)
 					}
 				})

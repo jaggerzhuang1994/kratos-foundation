@@ -10,7 +10,9 @@
 - `spec.Use(...)` 支持按应用安装第三方服务器插件。插件可读取已注册的 gRPC service、业务端点及 protobuf options，在同一次组装中声明管理路由。见[插件契约](pkg/plugin/README.md)。
 - 第三方库可在独立的 `autoinstall` 包中调用 `plugin.Register`。业务入口空导入后，每个服务器实例都会用自己的端点快照安装插件。见[路由清单接入示例](examples/routeplugin/README.md)。
 - `pkg/gormscope` 新增 `TimeNanoAscSortKey` 和 `TimeNanoDescSortKey`，保留 Unix 纳秒游标格式，适用于含小数秒的排序列。
-- `contrib/database/mysql` 新增 `IsDuplicateKey`、`IsDuplicateIndexName`、`IsForeignKeyViolation` 和 `IsCheckConstraintViolation`，使用 GORM 错误和 MySQL 编号判断约束错误，兼容 `translate_error` 开关。
+- `pkg/database` 新增 [`IsError` 和常用错误判断函数](pkg/database/README.md#识别数据库错误)，支持未找到记录、主键或唯一键冲突、索引重名、外键、CHECK、非空约束、死锁和锁等待超时。使用错误类型和编号，兼容 `translate_error` 开关。
+- MySQL 和 SQLite 随驱动注册各自的错误分类器。第三方驱动可通过 `RegisterDriverWithClassifier` 或 `MustRegisterDriverWithClassifier` 注册自定义分类。原有驱动注册入口保持可用。
+- `contrib/database/mysql` 提供仅使用 MySQL 分类器和原始错误链的 `IsDuplicateKey`、`IsDuplicateIndexName`、`IsForeignKeyViolation` 和 `IsCheckConstraintViolation`。
 
 ### 升级风险
 

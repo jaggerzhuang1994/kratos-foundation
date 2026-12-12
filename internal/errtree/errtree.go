@@ -18,8 +18,8 @@ func IsNil(err error) bool {
 	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
-// anyMatch 由外到内遍历错误树中所有非空节点（跳过 nil 与带类型空指针），任一节点满足 match 即返回 true。
-func anyMatch(err error, match func(error) bool) bool {
+// Any 由外到内遍历错误树中所有非空节点（跳过 nil 与带类型空指针），任一节点满足 match 即返回 true。
+func Any(err error, match func(error) bool) bool {
 	if IsNil(err) {
 		return false
 	}
@@ -27,11 +27,11 @@ func anyMatch(err error, match func(error) bool) bool {
 		return true
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return anyMatch(wrapped.Unwrap(), match)
+		return Any(wrapped.Unwrap(), match)
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, child := range joined.Unwrap() {
-			if anyMatch(child, match) {
+			if Any(child, match) {
 				return true
 			}
 		}
@@ -45,7 +45,7 @@ func Is(err, target error) bool {
 		return IsNil(err)
 	}
 	comparable := reflect.TypeOf(target).Comparable()
-	return anyMatch(err, func(node error) bool {
+	return Any(err, func(node error) bool {
 		if comparable && node == target {
 			return true
 		}
@@ -58,7 +58,7 @@ func Is(err, target error) bool {
 
 // As 查找第一个非空匹配，保留自定义 As 语义，跳过无法安全调用方法的空指针。
 func As[T error](err error, target *T) bool {
-	return anyMatch(err, func(node error) bool {
+	return Any(err, func(node error) bool {
 		value, ok := node.(T)
 		if !ok {
 			custom, ok := node.(interface{ As(any) bool })

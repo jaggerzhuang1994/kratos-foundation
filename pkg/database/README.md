@@ -15,9 +15,7 @@ import (
 )
 ```
 
-空导入触发的 `init()` 向 `pkg/database` 注册无状态工厂，不执行日志 I/O，不会打开连接或访问数据库。连接由 `database.NewManager` 根据配置创建和管理。
-
-MySQL 写入和建索引时，可用 [MySQL 约束错误判断函数](../../contrib/database/mysql/README.md#识别约束错误) 区分主键或唯一索引冲突、索引重名、外键及 CHECK 约束错误。`database.gorm.translate_error` 开启和关闭时使用同一套判断。
+空导入触发的 `init()` 向 `pkg/database` 注册无状态工厂和错误分类器，不执行日志 I/O，不会打开连接或访问数据库。连接由 `database.NewManager` 根据配置创建和管理。
 
 配置中的 canonical 驱动名是 `mysql` 和 `sqlite3`；省略 `driver` 时使用 `mysql`：
 
@@ -34,6 +32,27 @@ database:
 ```
 
 同一个 Manager 可以为不同具名连接选择不同的已注册驱动。未编译进应用的驱动会在打开任何连接前被配置校验拒绝。
+
+## 识别数据库错误
+
+业务包只需导入 `pkg/database`。组装层导入对应的 `contrib/database/<driver>` 后，原始驱动错误和 GORM 翻译后的错误可共用同一套判断。无需创建 Manager 或传入连接，也无需更改 `database.gorm.translate_error`。
+
+| 函数 | 含义 | `database.IsError(err, target)` 的目标 |
+| --- | --- | --- |
+| `database.IsRecordNotFound(err)` | 例如 `First` 查无记录。空的 `Find` 结果通常没有错误 | `gorm.ErrRecordNotFound` |
+| `database.IsDuplicateKey(err)` | 主键或唯一索引值重复 | `gorm.ErrDuplicatedKey` |
+| `database.IsDuplicateIndexName(err)` | 创建索引时名称重复 | `database.ErrDuplicateIndexName` |
+| `database.IsForeignKeyViolation(err)` | 违反外键约束 | `gorm.ErrForeignKeyViolated` |
+| `database.IsCheckConstraintViolation(err)` | 违反 CHECK 约束 | `gorm.ErrCheckConstraintViolated` |
+| `database.IsNotNullViolation(err)` | 向非空列写入 NULL | `database.ErrNotNullViolation` |
+| `database.IsDeadlock(err)` | 数据库检测到死锁 | `database.ErrDeadlock` |
+| `database.IsLockWaitTimeout(err)` | 等待数据库锁超时 | `database.ErrLockWaitTimeout` |
+
+各驱动能识别的原始错误见 [MySQL 编号](../../contrib/database/mysql/README.md#识别数据库错误) 和 [SQLite 扩展码](../../contrib/database/sqlite/README.md#识别数据库错误)。当前只有 MySQL 提供索引重名、死锁和锁等待超时的映射。分类不会触发重试，也不会改变原始错误。主键和唯一索引可能返回相同的错误码，判断具体业务键仍需回查。
+
+`database.IsError` 可直接匹配 [GORM v1.31.2 声明的 22 个哨兵错误](https://github.com/go-gorm/gorm/blob/v1.31.2/errors.go)，例如 `database.IsError(err, gorm.ErrMissingWhereClause)`。原始错误链上已有的目标无需驱动注册。仅凭翻译后的哨兵错误无法恢复原始错误码。
+
+使用 `%w` 包装错误时可继续匹配。`errors.Join` 中任一分支命中就返回 `true`，一个聚合错误可能命中多种分类。调用方仍需处理其他分支。空错误、空目标均返回 `false`。将错误转成字符串再创建新错误会丢失类型和编号，无法据此判断。
 
 ## 独立连接与迁移
 
@@ -195,11 +214,13 @@ flowchart TD
 
 ## 注册时序
 
-首个 `database.NewManager` 会冻结全局驱动注册表并持有不可变快照。所有驱动包都必须在此之前由应用组装层导入；冻结后调用 `RegisterDriver` 或 `MustRegisterDriver` 会失败。驱动工厂的执行不持有注册表锁。
+首个 `database.NewManager` 会冻结全局驱动注册表并持有不可变快照。所有驱动包都必须在此之前由应用组装层导入。错误判断不会冻结注册表。驱动工厂和错误分类器执行时均不持有注册表锁。
 
-新增 PostgreSQL 等实现时，应在独立公共 `contrib/database/<driver>` 包中调用 `database.MustRegisterDriver`，业务只需选择性空导入该包。
+新增驱动时，在独立的 `contrib/database/<driver>` 包中调用 `database.MustRegisterDriverWithClassifier(DriverName, newConnection, classifyError)`。无需分类时继续使用 `database.MustRegisterDriver(DriverName, newConnection)`。两个入口均在注册失败时 panic。对应的 `RegisterDriverWithClassifier` 和 `RegisterDriver` 返回错误。驱动名重复或注册表已冻结时，工厂和分类器都不会写入。
 
-驱动注册入口只校验并登记无状态工厂，不读取配置、创建资源或执行日志等 I/O，以保持 contrib `init` 无副作用。驱动启用信息在 Manager 构造成功后通过 `database.manager.ready` 的 `drivers` 字段记录；注册失败只返回错误。
+分类器 `func(node error) error` 只检查本驱动的单个错误节点，返回上表的目标或驱动自定义的哨兵错误。其他节点返回 `nil`。业务可通过 `database.IsError(err, target)` 匹配自定义目标。`database.ErrorClassifier(classifyError).Is(err, target)` 将分类限定在该驱动和原始错误链。分类器须无状态、可并发调用，直接读取结构化字段即可，避免在分类器内部递归调用 `database.IsError`。
+
+驱动注册入口只校验并登记无状态工厂和可选分类器，不读取配置、创建资源或执行日志等 I/O。驱动启用信息在 Manager 构造成功后通过 `database.manager.ready` 的 `drivers` 字段记录。
 
 ```mermaid
 flowchart TD
@@ -209,7 +230,7 @@ flowchart TD
     C --> D{注册表已冻结或名称重复?}
     D -- 是 --> F[释放锁并返回错误]
     F --> E
-    D -- 否 --> G[登记工厂并释放锁]
+    D -- 否 --> G[登记工厂和可选分类器并释放锁]
     G --> I([注册成功 不执行 I/O])
 ```
 

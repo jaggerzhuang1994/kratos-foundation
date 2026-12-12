@@ -49,6 +49,8 @@ db.Scopes(gormscope.Like("name", pattern))
 
 `TimeBetween` 接受两个 `*time.Time`，使用包含端点的 `>=` 和 `<=`。任一边界可以为 `nil`，两者都为 `nil` 时不添加条件。请求若使用 Unix 秒，在入口用 `time.Unix(seconds, 0)` 转换非空值。显式传入的 `0` 代表 Unix 纪元。游标精度不会改变过滤边界。
 
+`TimeBetween` 保留传入时间的时区。SQLite 按文本比较时间时，同一时刻的不同偏移表示可能有不同的排序结果。若同时使用时间游标，写入和过滤都应统一使用 UTC，例如 `time.Unix(seconds, 0).UTC()`，与游标解码的时区一致。
+
 ```go
 db.Scopes(gormscope.TimeBetween("created_at", &begin, nil))
 db.Scopes(gormscope.TimeBetween("created_at", nil, &end))

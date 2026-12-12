@@ -313,7 +313,7 @@ database:
     # 批量创建大小 [默认: 0]
     # create_batch_size: 100
     # 是否将驱动错误翻译为 GORM 错误 [默认: false]
-    # 使用 contrib/database/mysql.IsDuplicateKey 等约束判断函数时，两种设置均可。
+    # 导入对应的 contrib 驱动后，database.IsDuplicateKey 等判断函数兼容两种设置。
     # translate_error: false
     # 是否传播 Unscoped [默认: false]
     # propagate_unscoped: false
