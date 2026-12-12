@@ -4,6 +4,16 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.17.1（2026-12-12）
+
 ### 修复
 
 - 归一化错误时跳过带类型的空指针，覆盖直接传入、包装、聚合和旧版 Kratos 错误链。传输边界仍将非空错误接口中的空指针视为异常，返回安全的 500。
@@ -21,7 +31,13 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**修复**
+
+- **errors,http**：防护带类型空指针，统一聚合错误归因并保留网关单值响应头（`ed43364`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.17.0（`f67af75`）
 <!-- changelog:auto:end -->
 
 ## v2.17.0（2026-12-12）
