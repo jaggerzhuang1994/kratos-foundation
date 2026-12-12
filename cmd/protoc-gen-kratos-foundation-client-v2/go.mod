@@ -2,7 +2,7 @@ module github.com/jaggerzhuang1994/kratos-foundation/cmd/protoc-gen-kratos-found
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/jaggerzhuang1994/kratos-foundation/v2 v2.7.0

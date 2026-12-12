@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,7 @@ func (l *boundaryLogger) Warn(message ...any) {
 }
 
 func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
+	t.Setenv("APP_ENV", "dev")
 	cause := errors.New("quota is invalid")
 	var nilCause *kratoserrors.Error
 	for _, tc := range []struct {
@@ -101,7 +103,7 @@ func TestNormalizeErrorsRecordsExplicitLocalCause(t *testing.T) {
 }
 
 func TestNormalizeErrorsLogsNestedLocalCause(t *testing.T) {
-	t.Setenv("APP_ENV", "prod")
+	t.Setenv("APP_ENV", "dev")
 	logger, path := newBoundaryTestLogger(t)
 	root := errors.New("invalid subscription pricing input")
 	cause := foundationerrors.New(400, "PRICING", "invalid pricing").WithCause(root)
@@ -117,6 +119,47 @@ func TestNormalizeErrorsLogsNestedLocalCause(t *testing.T) {
 	logged := logDelta(t, path, before)
 	if strings.Count(logged, "event=server.request.failed ") != 1 || !strings.Contains(logged, root.Error()) {
 		t.Fatalf("missing nested cause in source log: %s", logged)
+	}
+}
+
+func TestNormalizeErrorsRedactsProductionRejections(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("APP_DEBUG", "true")
+	logger, path := newBoundaryTestLogger(t)
+	_, invalid := strconv.Atoi("synthetic-otp")
+	expired := errors.New("session expired")
+	legacy := kratoserrors.New(401, "DENIED", "denied").WithMetadata(map[string]string{
+		"http_header": `{"Set-Cookie":"session=synthetic-cookie; HttpOnly"}`,
+	}).WithCause(expired)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		cause error
+	}{
+		{"parse", foundationerrors.New(400, "INVALID", "invalid").WithCause(invalid), invalid},
+		{"legacy", fmt.Errorf("authentication: %w", legacy), expired},
+		{"nested", foundationerrors.New(422, "INVALID", "invalid").WithCause(legacy), legacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := logSize(t, path)
+			_, got := normalizeErrors(logger)(func(context.Context, any) (any, error) {
+				return nil, tc.err
+			})(request.WithDebug(t.Context()), nil)
+			if !errors.Is(got, tc.cause) || foundationerrors.Code(got) != foundationerrors.Code(tc.err) {
+				t.Fatalf("rejection changed: %v", got)
+			}
+			line := logDelta(t, path, before)
+			for _, private := range []string{"synthetic-otp", "synthetic-cookie", "session expired", "error.detail=", "error="} {
+				if strings.Contains(line, private) {
+					t.Fatalf("unexpected %q in production log: %s", private, line)
+				}
+			}
+			for _, field := range []string{"WARN ", "event=server.request.failed ", "reason=" + foundationerrors.Reason(got), "cause_type=" + fmt.Sprintf("%T", tc.cause)} {
+				if !strings.Contains(line, field) {
+					t.Fatalf("missing %q in rejection log: %s", field, line)
+				}
+			}
+		})
 	}
 }
 

@@ -77,7 +77,7 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 
 网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器读完错误正文后会标记响应已交付，`HTTPResponseReceived(err)` 可以读取这一事实。完整的非 JSON 响应保留 HTTP 状态，正文读取中断时，原始响应头状态仍可用于观测。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
 
-- 已交付的业务错误保留公开状态和字段。在上游响应前，入口取消映射为 499，入口或出站预算耗尽映射为 504。
+- 已交付的业务错误保留公开状态和字段。确认收到 gRPC 响应后，即使没有 `ErrorInfo`，也按已收到的状态翻译。通过 `errors.Join` 合并的后续取消或超时不会覆盖已交付的非取消状态，原错误链仍可用 `errors.Is` 检查。两端都取消时优先按入口归因。上游响应前，入口取消映射为 499，入口或出站预算耗尽映射为 504。
 - 入口仍然有效且确认上游取消时，网关返回 502 / `UPSTREAM_CANCELED`。网关主动取消出站调用且未收到响应时返回 502 / `OUTBOUND_CANCELED`。没有可靠来源时沿用默认映射。日志可通过 `cancellation.source` 查看 `caller`、`upstream`、`outbound` 或 `unknown`。
 - 可信 gRPC→gRPC 路由可返回 `ForwardGRPCStatus(err, &errdetails.ErrorInfo{}, &errdetails.BadRequest{})`。gRPC 出口保留原生 code 和允许的详情类型。调用方须选择可公开的原始消息与详情。生产出口依据公开 `ErrorInfo.reason` 保留原始消息，裸状态沿用默认出口的公开消息规则。生产出口还剥离 `DebugInfo`、`err_stack` 和未知 wire 字段，并过滤包含诊断或不透明 `Any` 的复合详情。这种错误经 HTTP 转发时，使用过滤结果和原有 HTTP 错误结构。生产环境的错误文本也使用过滤后的消息，原始状态仍在内部 cause 链中。
 
@@ -87,7 +87,11 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 `PublicMetadata` 只用于公开格式化和构造受限元数据视图；Foundation HTTP Encoder 不使用该视图，而是保留 metadata（`err_stack` 按运行环境剥离），
 并从当前错误状态回填 v1 客户端读取的 `http_data`、`http_header`，兼容只解析 metadata 的旧 HTTP Decoder。回填只修改本次编码副本，不修改错误对象；单数 `http_header` 沿用旧 `map[string]string` JSON，只能保存每个响应头的首值，v2 的复数 `http_headers` 继续保存完整多值。公开网关必须在外部响应出口过滤 `err_stack`、HTTP 状态恢复字段、`http_data`、`http_header` 等内部字段；仍需服务 v1 客户端的内部路由须在过滤前完成兼容转换，并保留其识别业务错误所需的 `reason_code`。
 
-HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。转发保留实际收到的业务响应头。只有实际头缺失时，才可从错误正文的 `http_headers` 或旧 `http_header` 补齐 `Retry-After`。连接头和旧错误体的编码由每跳传输单独处理，新错误体的长度由当前传输层计算。实际收到的 `Set-Cookie` 仍作为响应头传递。
+HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。业务码缺失或无效时，`ReasonCode()` 返回 HTTP 状态码。
+
+错误正文在大小限制内完整读完时，空正文、非 JSON 和结构化错误都保留实际收到的业务响应头。只有实际头缺失时，才可从错误正文的 `http_headers` 或旧 `http_header` 补齐 `Retry-After`。连接头和旧错误体的编码由每跳传输单独处理。重编码会清除原长度、`ETag`、`Last-Modified`、`Content-MD5`、`Digest`、`Content-Digest` 和 `Repr-Digest`，以免它们与新正文不符。
+
+客户端仍可用 `HTTPHeaders()` 查看上游返回的多值 `Set-Cookie`。直接返回这类 HTTP 错误时，编码器会从出站响应头和兼容 JSON 中移除上游 `Set-Cookie` 与 `Access-Control-*`。当前服务自行设置的 Cookie 和跨域策略仍然生效。需要写入或清除登录态的路由应先校验 Cookie，再显式写入当前响应。对外网关仍应按路由限制其余可转发的头。
 
 `WithHTTPData` 面向可 JSON 编码的数据。读取 `HTTPData` 得到独立副本；调用方不应依赖自定义 Go 类型在 JSON 边界后仍保持原具体类型。
 数字以 `json.Number` 保留，避免大整数或高精度小数在快照复制和 HTTP 往返中被 `float64` 舍入；需要计算时由调用方显式转换。
