@@ -12,6 +12,34 @@
 - 无新增提交
 <!-- changelog:auto:end -->
 
+## v2.17.1（2026-12-12）
+
+### 修复
+
+- 归一化错误时跳过带类型的空指针，覆盖直接传入、包装、聚合和旧版 Kratos 错误链。传输边界仍将非空错误接口中的空指针视为异常，返回安全的 500。
+- gRPC 状态为空的包装器不再遮挡内层状态。聚合错误中的本地结构化状态优先，日志和指标从同一分支读取 HTTP 状态、gRPC 码与原因。
+- HTTP 错误编码保留网关已写入的单值响应头。错误正文解码失败时，内部原因附带媒体类型和实际字节数，不附加正文预览。
+
+### 升级风险
+
+- 本地服务错误包装的超时可能由 503 / `Unavailable` 改记为 504 / `DeadlineExceeded`。混合错误的 gRPC 指标也可能改为本地业务码对应的状态。依赖旧分类的告警和重试统计需核对。
+- 网关已设置 `Retry-After`、`Location`、`Content-Location`、`Content-Disposition`、`Content-Range` 或 `Expires` 时，上游同名值不再追加，也不再写入兼容 JSON。多值业务头及本地 Cookie 仍按原规则处理。
+- 读取顶层带类型空指针时，`FromError` 返回 nil，`Code` 返回 200。业务代码应先检查原始 error，服务端沿用 `Normalize` 处理异常。未删除公开 API，未改动日志事件名。
+
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+**修复**
+
+- **errors,http**：防护带类型空指针，统一聚合错误归因并保留网关单值响应头（`ed43364`）
+
+**文档**
+
+- **changelog**：refresh commit records after v2.17.0（`f67af75`）
+<!-- changelog:auto:end -->
+
 ## v2.17.0（2026-12-12）
 
 ### 修复

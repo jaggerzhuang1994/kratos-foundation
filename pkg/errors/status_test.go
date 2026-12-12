@@ -3,6 +3,7 @@ package errors
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -11,6 +12,41 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type emptyStatusWrapper struct{ error }
+
+func (w emptyStatusWrapper) Unwrap() error            { return w.error }
+func (emptyStatusWrapper) GRPCStatus() *status.Status { return nil }
+
+func TestGRPCStatusSelection(t *testing.T) {
+	local := New(400, "BAD", "bad")
+	native := status.Error(codes.Unavailable, "busy")
+	var missing *Error
+	if got := GRPCStatus(errors.Join(missing, emptyStatusWrapper{native}, local)); got == nil || got.Code() != codes.Unavailable || got.Message() != "busy" {
+		t.Fatalf("raw protocol status lost: %v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		http int
+		grpc codes.Code
+	}{
+		{"native first", errors.Join(native, local), 400, codes.InvalidArgument},
+		{"local first", errors.Join(local, native), 400, codes.InvalidArgument},
+		{"local timeout", New(503, "DB", "db").WithCause(context.DeadlineExceeded), 504, codes.DeadlineExceeded},
+		{"empty wrapper", emptyStatusWrapper{status.Error(codes.NotFound, "missing")}, 404, codes.NotFound},
+		{"typed nil sibling", errors.Join(missing, status.Error(codes.NotFound, "missing")), 404, codes.NotFound},
+		{"wrapped local", emptyStatusWrapper{local}, 400, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, got := range map[string]Status{"client": ClientStatus(tc.err, transport.KindGRPC, 0), "server": ServerStatus(tc.err, transport.KindGRPC)} {
+				if got.HTTPCode != tc.http || got.GRPCCode != tc.grpc {
+					t.Errorf("%s = %+v, want %d/%s", name, got, tc.http, tc.grpc)
+				}
+			}
+		})
+	}
+}
 
 func TestClientStatusUsesProtocolEvidence(t *testing.T) {
 	for _, tc := range []struct {

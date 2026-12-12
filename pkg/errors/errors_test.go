@@ -87,6 +87,40 @@ func wrapWithOuterStack(cause error) *Error {
 	return New(500, "OUTER", "outer").WithErrStack().WithCause(cause)
 }
 
+func TestTypedNilErrors(t *testing.T) {
+	var legacy *kratoserrors.Error
+	var local *Error
+	if got := FromError(stderrors.Join(legacy, stderrors.New("other"))); got == nil || got.Message != "Internal Server Error" {
+		t.Fatalf("unsafe joined error: %v", got)
+	}
+	for _, target := range []error{legacy, local} {
+		t.Run(fmt.Sprintf("helpers-%T", target), func(t *testing.T) {
+			if FromError(target) != nil || Code(target) != 200 || Reason(target) != kratoserrors.UnknownReason ||
+				Message(target) != "" || ErrStack(target) != "" || ReasonCode(target) != 200 ||
+				HTTPData(target) != nil || len(HTTPHeaders(target)) != 0 {
+				t.Fatalf("typed nil helper mismatch for %T", target)
+			}
+		})
+		t.Run(fmt.Sprintf("match-%T", target), func(t *testing.T) {
+			if stderrors.Is(New(500, "X", "x"), target) || New(500, "X", "x").WithCause(target).Unwrap() != nil {
+				t.Fatalf("typed nil matched or kept as cause: %T", target)
+			}
+		})
+	}
+	for name, err := range map[string]error{
+		"top": legacy, "local": local, "wrapped": fmt.Errorf("wrap: %w", legacy),
+		"joined": stderrors.Join(stderrors.New("plain"), legacy),
+		"legacy": kratoserrors.New(500, "X", "x").WithCause(legacy),
+		"cause":  New(500, "X", "x").WithCause(legacy),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Code(Normalize(err)); got != 500 {
+				t.Fatalf("status = %d, want 500", got)
+			}
+		})
+	}
+}
+
 func TestDiagnosticsSkipTypedNilCauses(t *testing.T) {
 	var cause *kratoserrors.Error
 	err := createStackError().WithCause(cause)

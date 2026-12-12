@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-kratos/kratos/v2/transport"
 	httpstatus "github.com/go-kratos/kratos/v2/transport/http/status"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	rpccode "google.golang.org/genproto/googleapis/rpc/code"
 	"google.golang.org/grpc/codes"
 )
@@ -33,10 +34,11 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 		}
 		return Status{HTTPCode: http.StatusOK}
 	}
+	resolved := errstatus.Resolve(err)
 	switch kind {
 	case transport.KindHTTP:
 		if validHTTPError(receivedHTTPCode) {
-			se := localStatus(err)
+			se := localStatus(resolved.Local)
 			if se == nil || !se.receivedHTTPStatus {
 				if canceled := normalizeContextError(err); canceled != nil {
 					state := responseStatus(canceled)
@@ -54,11 +56,8 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 			}
 		}
 	case transport.KindGRPC:
-		if native := GRPCStatus(err); native != nil && native.Code() != codes.OK {
-			state := localStatus(err)
-			if state == nil {
-				state, _ = fromGRPCStatus(native)
-			}
+		if native := resolved.GRPC; native != nil && native.Code() != codes.OK {
+			state, _ := fromGRPCStatus(native)
 			if validHTTPError(int(state.Code)) {
 				reason := state.Reason
 				if reason == "" {
@@ -73,7 +72,10 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 			}
 		}
 	}
-	state := responseStatus(Normalize(err))
+	state := responseStatus(normalize(err, resolved))
+	if kind == transport.KindGRPC && resolved.Local != nil && state.Reason == "" {
+		state.Reason = grpcReason(state.GRPCCode)
+	}
 	if validHTTPError(receivedHTTPCode) {
 		state.HTTPCode = receivedHTTPCode
 	}
@@ -86,8 +88,12 @@ func ServerStatus(err error, kind transport.Kind) Status {
 	if kind != transport.KindGRPC {
 		return responseStatus(Normalize(err))
 	}
-	state := responseStatus(NormalizeGRPC(err))
-	if native := GRPCStatus(err); native != nil {
+	if err == nil {
+		return Status{HTTPCode: http.StatusOK}
+	}
+	resolved := errstatus.Resolve(err)
+	state := responseStatus(normalizeGRPC(err, resolved))
+	if native := resolved.GRPC; native != nil {
 		state.GRPCCode = native.Code()
 	}
 	return state

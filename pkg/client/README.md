@@ -100,9 +100,9 @@ flowchart TD
 
 启用 SRE 熔断时，`bucket` 必须为正数，`window` 必须是可精确表示为 Go `time.Duration` 的正时长，整除后的每桶时长至少为 1ns。`success` 必须在 `(0, 1]` 内且倒数有限；`request` 必须非负，零值表示不设最低请求数门槛。缺失字段沿用 Aegis 默认值（3s、10 桶、成功率 0.6、最低请求数 100），仍参与组合校验；禁用熔断时忽略其参数。`NewFactory` 在首次 RPC 前拒绝非法配置，配置订阅复用同一校验，任一客户端配置非法时整批更新被拒绝，现有版本与租约继续生效。
 
-HTTP 非 2xx 错误响应体最多接受 **1 MiB**。解码器最多实际读取 1 MiB + 1 字节来判定超限，不依赖 `Content-Length`，同样适用于 chunked 响应。超限后关闭响应体，返回保留上游 HTTP 状态的受控错误；上限内仍按原有 JSON 业务错误契约解码，非 JSON 响应仍回退为 HTTP 状态错误。此限制只作用于错误响应体。
+HTTP 非 2xx 错误响应体最多接受 **1 MiB**。解码器最多实际读取 1 MiB + 1 字节来判定超限，不依赖 `Content-Length`，同样适用于 chunked 响应。超限后关闭响应体，返回保留上游 HTTP 状态的受控错误；上限内仍按原有 JSON 业务错误契约解码，非 JSON 响应仍回退为 HTTP 状态错误。此限制只作用于错误响应体。完整读取后解码失败时，可通过错误链查看媒体类型和字节数。媒体类型不含参数，无法识别时记为 `unknown`，请求级 Debug 也不会附加正文预览。
 
-`client.request.completed` 的 `code` 记录调用结果。收到完整的错误响应时，使用实际 HTTP 状态或 gRPC 状态对应的 HTTP 码。日志、指标和重试共用状态分类，gRPC 指标的 `code` 仍为原生状态名。收到业务 `reason` 时保留原值。原生 gRPC 状态缺少业务 `reason` 时使用 gRPC 状态名，取消保留 `CLIENT_CANCELED`。deadline 保留传输层已经交付的错误。本地错误按框架规则归一化。调用方可用 `foundationerrors.FromError(err)` 读取两种协议恢复出的业务字段，原生 gRPC 状态仍可从原始 `err` 读取。
+`client.request.completed` 的 `code` 记录调用结果。收到完整的错误响应时，使用实际 HTTP 状态或 gRPC 状态对应的 HTTP 码。日志、指标和重试共用状态分类，gRPC 指标的 `code` 仍为原生状态名。收到业务 `reason` 时保留原值。原生 gRPC 状态缺少业务 `reason` 时使用 gRPC 状态名，取消保留 `CLIENT_CANCELED`。deadline 保留传输层已经交付的错误。本地 5xx 包装的超时按 504 / `DeadlineExceeded` 归类。混合聚合错误优先使用本地结构化状态，详见[网关错误](../errors/README.md#网关错误)。调用方可用 `foundationerrors.FromError(err)` 读取两种协议恢复出的业务字段，原生 gRPC 状态仍可从原始 `err` 读取。
 
 收到 HTTP 成功状态后读取或解码失败时，客户端访问日志的 `code` 反映失败。读取 HTTP 错误正文时发生取消或超时，客户端返回本地取消或超时错误。连接强制清理导致读体中断时也适用。访问日志按本地错误记录 `code` 和 `reason`。两种情况下 `http.status_code` 保存收到的状态，客户端指标继续使用实际收到的 HTTP 状态。
 

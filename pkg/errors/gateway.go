@@ -2,9 +2,10 @@ package errors
 
 import (
 	"context"
-	stderrors "errors"
 	"net/http"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"google.golang.org/grpc/codes"
 )
 
@@ -23,14 +24,15 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 	if err == nil {
 		return nil
 	}
-	explicit := localStatus(err)
+	resolved := errstatus.Resolve(err)
+	explicit := localStatus(resolved.Local)
 	received := upstream.ResponseReceived || (explicit != nil && explicit.receivedHTTPStatus)
 	ingressErr := ctx.Err()
-	outboundExpired := !received && stderrors.Is(upstream.ContextErr, context.DeadlineExceeded)
-	outboundCanceled := !received && stderrors.Is(upstream.ContextErr, context.Canceled)
+	outboundExpired := !received && errtree.Is(upstream.ContextErr, context.DeadlineExceeded)
+	outboundCanceled := !received && errtree.Is(upstream.ContextErr, context.Canceled)
 	upstreamCanceled := false
 	if explicit == nil {
-		if native := GRPCStatus(err); native != nil {
+		if native := resolved.GRPC; native != nil {
 			upstreamCanceled = native.Code() == codes.Canceled
 			if state, ok := fromGRPCStatus(native); ok {
 				explicit = state
@@ -68,7 +70,7 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 		state := New(http.StatusBadGateway, "OUTBOUND_CANCELED", "Bad Gateway")
 		return gatewayCancellation(state, err, "outbound")
 	}
-	normalized := Normalize(err)
+	normalized := normalize(err, resolved)
 	if state, ok := normalized.(*Error); ok {
 		if inferredCancellation(state) {
 			return gatewayCancellation(state, normalized, "unknown")

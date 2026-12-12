@@ -7,6 +7,8 @@ import (
 	"runtime"
 
 	"github.com/go-kratos/kratos/v2/errors"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 )
 
 const (
@@ -56,10 +58,12 @@ func (e *Error) Is(err error) bool {
 	if e == nil {
 		return err == nil
 	}
-	if se := new(Error); errors.As(err, &se) {
+	var se *Error
+	if errtree.As(err, &se) {
 		return se.Code == e.Code && se.Reason == e.Reason
 	}
-	if kse := new(errors.Error); errors.As(err, &kse) {
+	var kse *errors.Error
+	if errtree.As(err, &kse) {
 		return kse.Code == e.Code && kse.Reason == e.Reason
 	}
 	return false
@@ -68,6 +72,9 @@ func (e *Error) Is(err error) bool {
 // WithCause 返回携带底层原因的错误副本。
 func (e *Error) WithCause(cause error) *Error {
 	err := clone(e)
+	if errtree.IsNil(cause) {
+		cause = nil
+	}
 	err.cause = cause
 	return err
 }
@@ -110,13 +117,13 @@ func NewHTTPResponseError(code int, reason, message string) *Error {
 
 // HTTPResponseReceived 报告错误来自正文完整交付的 HTTP 响应。
 func HTTPResponseReceived(err error) bool {
-	se, ok := declaredStatus(err).(*Error)
+	se, ok := errstatus.Resolve(err).Local.(*Error)
 	return ok && se.receivedHTTPStatus
 }
 
 // Code 返回错误链中的 HTTP 状态码；nil 表示成功。
 func Code(err error) int {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return 200
 	}
 	return int(FromError(err).GetCode())
@@ -124,7 +131,7 @@ func Code(err error) int {
 
 // Reason 返回错误链中的稳定原因标识。
 func Reason(err error) string {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return errors.UnknownReason
 	}
 	return FromError(err).GetReason()
@@ -132,7 +139,7 @@ func Reason(err error) string {
 
 // Message 返回错误链中的公开消息。
 func Message(err error) string {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return ""
 	}
 	return FromError(err).GetMessage()

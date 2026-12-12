@@ -38,7 +38,7 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 				}
 				var summary error = err
 				if cause := err.Unwrap(); !errtree.IsNil(cause) {
-					if errors.Is(cause, errRequestPanicked) {
+					if errtree.Is(cause, errRequestPanicked) {
 						return reply, normalized
 					}
 					summary = cause

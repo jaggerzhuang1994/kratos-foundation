@@ -214,12 +214,31 @@ func TestClientConvertsContextDeadlineForGRPC(t *testing.T) {
 	}
 }
 
+func TestClientLocalGRPCTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, err := deadlinecontext.NewStore(&config_pb.Middleware_Deadline{FallbackTimeout: durationpb.New(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := transport.NewClientContext(t.Context(), &testTransport{kind: transport.KindGRPC, headers: testHeader{}})
+		_, got := Client(store)(func(ctx context.Context, _ any) (any, error) {
+			<-ctx.Done()
+			return nil, foundationerrors.New(503, "LOCAL", "local").WithCause(ctx.Err())
+		})(ctx, nil)
+		if status.Code(got) != codes.DeadlineExceeded {
+			t.Fatalf("local timeout: %v", got)
+		}
+	})
+}
+
 func TestClientRetainsProtocolErrorWhenDeadlineExpires(t *testing.T) {
 	for _, tc := range []struct {
 		kind transport.Kind
 		err  error
 	}{
 		{kind: transport.KindGRPC, err: status.Error(codes.Unavailable, "upstream unavailable")},
+		{kind: transport.KindGRPC, err: foundationerrors.New(400, "BAD", "bad").WithCause(context.DeadlineExceeded)},
+		{kind: transport.KindGRPC, err: foundationerrors.NewHTTPResponseError(503, "BUSY", "busy")},
 		{kind: transport.KindHTTP, err: foundationerrors.NewHTTPResponseError(503, "BUSY", "busy")},
 	} {
 		t.Run(string(tc.kind)+"/"+tc.err.Error(), func(t *testing.T) {

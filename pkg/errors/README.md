@@ -39,6 +39,8 @@ WithCause(cause)
 
 ## 读取错误
 
+如果 error 接口持有带类型的空指针，`FromError` 和字段读取函数沿用 nil 的返回值，`WithCause` 忽略这个空指针。此时原始接口仍然非 nil，服务端 `Normalize` 会返回安全的 500。包装链和 `errors.Join` 中的空指针会被跳过，其他分支仍参与状态选择。
+
 ```go
 statusCode := errors.Code(err)
 reason := errors.Reason(err)
@@ -75,6 +77,8 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 
 客户端保留原始错误。使用 `FromError(err)` 读取业务字段，或用 `GRPCStatus(err)` 读取原生 gRPC 状态及详情。客户端访问日志、指标和重试共用 `ClientStatus` 的分类规则，各自保持原有的输出格式和重试约束。
 
+遇到返回空 gRPC 状态的包装器时，框架继续查找内层状态。`GRPCStatus(err)` 按错误树顺序读取首个非空协议状态。归一化和观测时，外层有效状态优先于其 cause。多个聚合分支同时含本地结构化错误和原生 gRPC 状态时，使用第一个本地结构化错误归一化后的状态，不拼接其他分支的 gRPC 码。
+
 网关路由可以在返回出站调用错误时显式调用 `NormalizeGateway(ctx, err, upstream)`。第一个 context 是入口请求。调用完成后，在释放出站 context 前，将已观察到的 `upstreamCtx.Err()` 放入 `UpstreamResult.ContextErr`。Foundation HTTP 解码器读完错误正文后会标记响应已交付，`HTTPResponseReceived(err)` 可以读取这一事实。完整的非 JSON 响应保留 HTTP 状态，正文读取中断时，原始响应头状态仍可用于观测。gRPC 路由须有独立的上游响应证据才设置 `ResponseReceived`，裸 `Canceled` 也可能是本地协议栈产生的。
 
 - 已交付的业务错误保留公开状态和字段。确认收到 gRPC 响应后，即使没有 `ErrorInfo`，也按已收到的状态翻译。通过 `errors.Join` 合并的后续取消或超时不会覆盖已交付的非取消状态，原错误链仍可用 `errors.Is` 检查。两端都取消时优先按入口归因。上游响应前，入口取消映射为 499，入口或出站预算耗尽映射为 504。
@@ -90,6 +94,8 @@ gRPC code 唯一表示的 HTTP 错误状态，会携带受校验的原始 HTTP �
 HTTP 解码优先使用顶层 `code` 和 `data`。字段缺失时分别回退到 `metadata.reason_code` 和 `metadata.http_data`，显式 `0` 与 `null` 保留原义。业务码缺失或无效时，`ReasonCode()` 返回 HTTP 状态码。
 
 错误正文在大小限制内完整读完时，空正文、非 JSON 和结构化错误都保留实际收到的业务响应头。只有实际头缺失时，才可从错误正文的 `http_headers` 或旧 `http_header` 补齐 `Retry-After`。连接头和旧错误体的编码由每跳传输单独处理。重编码会清除原长度、`ETag`、`Last-Modified`、`Content-MD5`、`Digest`、`Content-Digest` 和 `Repr-Digest`，以免它们与新正文不符。
+
+如果网关已写入 `Retry-After`、`Location`、`Content-Location`、`Content-Disposition`、`Content-Range` 或 `Expires`，错误编码器保留网关的值，并从兼容 JSON 中移除同名上游值。其他多值业务头仍可追加。
 
 客户端仍可用 `HTTPHeaders()` 查看上游返回的多值 `Set-Cookie`。直接返回这类 HTTP 错误时，编码器会从出站响应头和兼容 JSON 中移除上游 `Set-Cookie` 与 `Access-Control-*`。当前服务自行设置的 Cookie 和跨域策略仍然生效。需要写入或清除登录态的路由应先校验 Cookie，再显式写入当前响应。对外网关仍应按路由限制其余可转发的头。
 
