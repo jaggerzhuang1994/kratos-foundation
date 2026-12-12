@@ -194,12 +194,37 @@ func TestGetSortKeyRejectsInvalidModelsFieldsAndValues(t *testing.T) {
 	}
 }
 
+func TestScopeFromSortKeySkipsEmptyKeys(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	if err := db.AutoMigrate(&scopeRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]scopeRecord{{ID: 1}, {ID: 2}, {ID: 3}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ignored := "not:a:cursor"
+	for _, keys := range []SortKeys{nil, {}} {
+		for _, cursor := range []*string{nil, &ignored} {
+			var rows []scopeRecord
+			err := db.Where("id > ?", 1).Order("id DESC").
+				Scopes(ScopeFromSortKey(cursor, keys, "")).Find(&rows).Error
+			if err != nil || !slices.Equal(recordIDs(rows), []uint64{3, 2}) {
+				t.Fatalf("keys=%#v cursor=%v: IDs=%v err=%v", keys, cursor, recordIDs(rows), err)
+			}
+		}
+		if _, err := keys.GetSortKey(scopeRecord{ID: 1}, ":"); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("GetSortKey with no keys: %v", err)
+		}
+	}
+}
+
 func TestCursorScopesRejectKeyShapeValueCountAndDecodeErrors(t *testing.T) {
 	t.Parallel()
 
 	db := openTestDB(t)
 	invalidKeys := []SortKeys{
-		nil,
 		{nil},
 		{NumberAscSortKey("")},
 	}

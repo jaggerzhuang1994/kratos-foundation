@@ -10,12 +10,14 @@
 - `spec.Use(...)` 支持按应用安装第三方服务器插件。插件可读取已注册的 gRPC service、业务端点及 protobuf options，在同一次组装中声明管理路由。见[插件契约](pkg/plugin/README.md)。
 - 第三方库可在独立的 `autoinstall` 包中调用 `plugin.Register`。业务入口空导入后，每个服务器实例都会用自己的端点快照安装插件。见[路由清单接入示例](examples/routeplugin/README.md)。
 - `pkg/gormscope` 新增 `TimeNanoAscSortKey` 和 `TimeNanoDescSortKey`，保留 Unix 纳秒游标格式，适用于含小数秒的排序列。
+- `pkg/gormscope` 新增 `TimeBetweenUnixSeconds`，接受可选的 `*int64` Unix 秒边界。原有 `TimeBetween` 仍接受 `*time.Time`。
 - `pkg/database` 新增 [`IsError` 和常用错误判断函数](pkg/database/README.md#识别数据库错误)，支持未找到记录、主键或唯一键冲突、索引重名、外键、CHECK、非空约束、死锁和锁等待超时。使用错误类型和编号，兼容 `translate_error` 开关。
 - MySQL 和 SQLite 随驱动注册各自的错误分类器。第三方驱动可通过 `RegisterDriverWithClassifier` 或 `MustRegisterDriverWithClassifier` 注册自定义分类。原有驱动注册入口保持可用。
 - `contrib/database/mysql` 提供仅使用 MySQL 分类器和原始错误链的 `IsDuplicateKey`、`IsDuplicateIndexName`、`IsForeignKeyViolation` 和 `IsCheckConstraintViolation`。
 
 ### 升级风险
 
+- `gormscope.ScopeFromSortKey` 收到空排序键列表时会跳过游标和排序，保留原查询。依赖 `ErrInvalidCursor` 检测排序键缺失的调用方应显式检查列表长度。`GetSortKey` 仍要求至少一个排序键。
 - 仅升级依赖不会新增自定义路由。应用或插件声明管理路由后，即使关闭业务 HTTP 和 metrics，框架也会监听 `server.http.metrics.addr`（默认 `0.0.0.0:8001`）。该端口不继承业务鉴权、TLS 或中间件，部署时请限制访问范围。地址为空或与启用的业务 HTTP 监听相同时，组装失败。
 - **时间游标单位变更**。`TimeAscSortKey` 和 `TimeDescSortKey` 从 Unix 纳秒改为 Unix 秒。保留现有纳秒游标的接口须同步换用对应的 `TimeNano*` 键。新旧单位混用可能漏行或重复，滚动升级时请保持对外单位一致。详见[时间精度与升级](pkg/gormscope/README.md#时间精度与升级)。
 

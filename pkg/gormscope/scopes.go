@@ -69,6 +69,21 @@ func TimeBetween(column string, begin, end *time.Time) Scope {
 	}
 }
 
+// TimeBetweenUnixSeconds 按 Unix 秒过滤时间列，包含两端。nil 表示不限，0 表示 Unix 纪元。
+// 执行查询时将边界转换为 UTC，结束时间不会扩展到该秒的末尾。
+func TimeBetweenUnixSeconds(column string, begin, end *int64) Scope {
+	toTime := func(seconds *int64) *time.Time {
+		if seconds == nil {
+			return nil
+		}
+		at := time.Unix(*seconds, 0).UTC()
+		return &at
+	}
+	return func(db *gorm.DB) *gorm.DB {
+		return TimeBetween(column, toTime(begin), toTime(end))(db)
+	}
+}
+
 // Paginate 应用从 1 开始的页码和带上限的分页大小。
 func Paginate(page, pageSize, maximumPageSize int) Scope {
 	effectivePageSize := pageSize

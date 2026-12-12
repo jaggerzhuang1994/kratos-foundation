@@ -2,6 +2,7 @@ package gormscope
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -101,7 +102,6 @@ func TestScopesRejectInvalidArgumentsAndClampPageSize(t *testing.T) {
 	for _, scope := range []Scope{
 		Paginate(0, 10, 100),
 		Paginate(1, 0, 100),
-		ScopeFromSortKey(nil, nil, ":"),
 		ScopeFromSortKey(nil, SortKeys{NumberAscSortKey("id")}, ""),
 	} {
 		result := scope(db.Session(&gorm.Session{DryRun: true}))
@@ -208,6 +208,49 @@ func TestTimeBetweenHandlesNoBoundsAndEitherSingleBound(t *testing.T) {
 	}
 }
 
+func TestTimeBetweenUnixSeconds(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	if err := db.AutoMigrate(&scopeRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	epoch := time.Unix(0, 0).UTC()
+	records := []scopeRecord{
+		{ID: 1, CreatedAt: epoch.Add(-time.Second)},
+		{ID: 2, CreatedAt: epoch},
+		{ID: 3, CreatedAt: epoch.Add(time.Millisecond)},
+		{ID: 4, CreatedAt: epoch.Add(time.Second)},
+	}
+	if err := db.Create(&records).Error; err != nil {
+		t.Fatal(err)
+	}
+	before, zero, after := int64(-1), int64(0), int64(1)
+	for _, tc := range []struct {
+		name       string
+		begin, end *int64
+		want       []uint64
+	}{
+		{"no bounds", nil, nil, []uint64{1, 2, 3, 4}},
+		{"begin only", &zero, nil, []uint64{2, 3, 4}},
+		{"end only", nil, &zero, []uint64{1, 2}},
+		{"equal bounds", &zero, &zero, []uint64{2}},
+		{"inclusive", &before, &zero, []uint64{1, 2}},
+		{"fraction inside", &zero, &after, []uint64{2, 3, 4}},
+		{"reversed", &after, &before, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rows []scopeRecord
+			if err := db.Scopes(TimeBetweenUnixSeconds("created_at", tc.begin, tc.end)).Order("id").Find(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got := recordIDs(rows); !slices.Equal(got, tc.want) {
+				t.Fatalf("IDs = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFilteringScopesReportInvalidColumnsOnlyWhenUsed(t *testing.T) {
 	t.Parallel()
 
@@ -221,6 +264,13 @@ func TestFilteringScopesReportInvalidColumnsOnlyWhenUsed(t *testing.T) {
 	}
 	if result := TimeBetween("users.created_at.extra", nil, nil)(db.Session(&gorm.Session{DryRun: true})); result.Error != nil {
 		t.Fatalf("no-op TimeBetween error = %v", result.Error)
+	}
+	zero := int64(0)
+	if result := TimeBetweenUnixSeconds("users.created_at.extra", nil, &zero)(db.Session(&gorm.Session{DryRun: true})); result.Error == nil {
+		t.Fatal("TimeBetweenUnixSeconds accepted an invalid column with an active bound")
+	}
+	if result := TimeBetweenUnixSeconds("users.created_at.extra", nil, nil)(db.Session(&gorm.Session{DryRun: true})); result.Error != nil {
+		t.Fatalf("no-op TimeBetweenUnixSeconds error = %v", result.Error)
 	}
 }
 

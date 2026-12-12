@@ -67,7 +67,11 @@ func (keys SortKeys) GetSortKey(model any, sep string) (string, error) {
 }
 
 // ScopeFromSortKey 应用确定性排序，并按可选游标添加字典序查找条件。
+// 没有排序键时直接保留原查询，忽略游标和分隔符。
 func ScopeFromSortKey(cursor *string, keys SortKeys, sep string) Scope {
+	if len(keys) == 0 {
+		return func(db *gorm.DB) *gorm.DB { return db }
+	}
 	if err := validateSortKeys(keys, sep); err != nil {
 		return func(db *gorm.DB) *gorm.DB { return addError(db, err) }
 	}

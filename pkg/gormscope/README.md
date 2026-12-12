@@ -47,13 +47,17 @@ db.Scopes(gormscope.Like("name", pattern))
 
 ### 时间范围
 
-`TimeBetween` 接受两个 `*time.Time`，使用包含端点的 `>=` 和 `<=`。任一边界可以为 `nil`，两者都为 `nil` 时不添加条件。请求若使用 Unix 秒，在入口用 `time.Unix(seconds, 0)` 转换非空值。显式传入的 `0` 代表 Unix 纪元。游标精度不会改变过滤边界。
+`TimeBetween` 接受两个 `*time.Time`，`TimeBetweenUnixSeconds` 接受两个表示 Unix 秒的 `*int64`。两者都用 `>=` 和 `<=` 过滤时间列，包含端点。任一边界可以为 `nil`，两者都为 `nil` 时不添加条件。
+
+`TimeBetweenUnixSeconds` 在执行查询时把非空边界转成 UTC 时间。显式传入的 `0` 代表 Unix 纪元。结束时间精确到给定的整秒，例如结束时间为 12:00:00 时，12:00:00.001 的记录不在范围内。游标精度不会改变过滤边界。
 
 `TimeBetween` 保留传入时间的时区。SQLite 按文本比较时间时，同一时刻的不同偏移表示可能有不同的排序结果。若同时使用时间游标，写入和过滤都应统一使用 UTC，例如 `time.Unix(seconds, 0).UTC()`，与游标解码的时区一致。
 
 ```go
 db.Scopes(gormscope.TimeBetween("created_at", &begin, nil))
 db.Scopes(gormscope.TimeBetween("created_at", nil, &end))
+beginSec, endSec := begin.Unix(), end.Unix()
+db.Scopes(gormscope.TimeBetweenUnixSeconds("created_at", &beginSec, &endSec))
 ```
 
 ### 页码分页
@@ -96,7 +100,7 @@ if err != nil {
 }
 
 var nextCursor *string
-if len(users) > 0 {
+if len(keys) > 0 && len(users) > 0 {
     value, err := keys.GetSortKey(users[len(users)-1], ":")
     if err != nil {
         return err
@@ -105,7 +109,9 @@ if len(users) > 0 {
 }
 ```
 
-`ScopeFromSortKey` 在执行 scope 时读取游标。游标为 `nil` 或空字符串时只添加排序。非空游标必须具有与 `SortKeys` 相同数量的值。排序键列表和分隔符始终不能为空。按主键查单条记录而无需排序时，直接跳过该 scope。
+按主键查询等无需分页的场景可以传入 `nil` 或空的 `SortKeys`。`ScopeFromSortKey` 会保留原查询，忽略游标和分隔符。此时应跳过游标生成，直接调用 `GetSortKey` 仍会返回 `ErrInvalidCursor`。
+
+有排序键时分隔符必须非空，且每个键都必须有效。`ScopeFromSortKey` 在执行 scope 时读取游标。游标为 `nil` 或空字符串时只添加排序。非空游标必须具有与 `SortKeys` 相同数量的值。
 
 ### 时间精度与升级
 
