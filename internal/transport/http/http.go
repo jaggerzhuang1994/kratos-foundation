@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	nethttp "net/http"
 	"strings"
 
@@ -47,6 +48,12 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 			se = errors.New(nethttp.StatusInternalServerError, "UNKNOWN", nethttp.StatusText(nethttp.StatusInternalServerError))
 		}
 		headers := errorResponseHeaders(se)
+		// 网关已经写入的单值头优先。兼容 metadata 也不能再携带上游旧值。
+		for _, key := range []string{"Retry-After", "Location", "Content-Location", "Content-Disposition", "Content-Range", "Expires"} {
+			if len(w.Header().Values(key)) > 0 {
+				headers.Del(key)
+			}
+		}
 		for k, vv := range headers {
 			for _, v := range vv {
 				w.Header().Add(k, v)
@@ -224,7 +231,13 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 		}
 		decoded, err := decodeErrorResponse(res, data)
 		if err != nil {
-			decoded = errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
+			// 仅附加媒体类型和实际字节数，避免参数、正文或调试预览进入日志。
+			mediaType, _, parseErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
+			if parseErr != nil || !strings.Contains(mediaType, "/") {
+				mediaType = "unknown"
+			}
+			cause := fmt.Errorf("decode http error body (content-type=%s, bytes=%d): %w", mediaType, len(data), err)
+			decoded = errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(cause)
 		}
 		// 已完整收到的错误响应共用同一套头部过滤规则，与正文格式无关。
 		headers := receivedErrorHeaders(decoded, res.Header)

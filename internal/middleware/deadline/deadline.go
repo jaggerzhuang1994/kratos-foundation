@@ -2,7 +2,6 @@ package deadline
 
 import (
 	"context"
-	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -11,6 +10,8 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	deadlinecore "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"google.golang.org/grpc/codes"
@@ -66,9 +67,13 @@ func Client(store *deadlinecore.Store) middleware.Middleware {
 			}
 
 			response, err := invoke(ctx, request, operation, store, invokeHandler)
-			if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) &&
-				!hasProtocolStatus(tr, err) {
-				return response, clientContextError(tr, err)
+			if err != nil && tr != nil && tr.Kind() == transport.KindGRPC && !hasProtocolStatus(tr, err) {
+				// 只把已确认的上下文错误交给 gRPC，避免它再次遍历带空指针的错误链。
+				for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+					if errtree.Is(err, cause) {
+						return response, clientContextError(tr, cause)
+					}
+				}
 			}
 			return response, err
 		}
@@ -84,8 +89,12 @@ func hasProtocolStatus(tr transport.Transporter, err error) bool {
 	case transport.KindHTTP:
 		return foundationerrors.HTTPResponseReceived(err)
 	case transport.KindGRPC:
-		state := foundationerrors.GRPCStatus(err)
-		return state != nil && state.Code() != codes.OK
+		state := errstatus.Resolve(err)
+		if state.Local != nil {
+			// 保留显式业务拒绝及已交付的 HTTP 错误，本地 5xx 中的超时仍需归因。
+			return (state.Local.GetCode() >= 400 && state.Local.GetCode() < 500) || foundationerrors.HTTPResponseReceived(err)
+		}
+		return state.GRPC != nil && state.GRPC.Code() != codes.OK
 	default:
 		return false
 	}

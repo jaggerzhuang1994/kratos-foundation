@@ -620,7 +620,7 @@ flowchart TD
 
 ## 请求错误边界与安全日志
 
-默认 HTTP/gRPC unary 链在 metrics 后、可选访问日志前安装常驻 `errors` 中间件。它调用 `errors.Normalize`：旧结构化错误保留原始 HTTP 状态和业务码，普通未知错误公开返回安全 500；基础设施错误链中的本地取消/超时按 499/504 处理，明确 4xx 仍保留外层语义。
+默认 HTTP/gRPC unary 链在 metrics 后、可选访问日志前安装常驻 `errors` 中间件。它调用 `errors.Normalize`：旧结构化错误保留原始 HTTP 状态和业务码，普通未知错误公开返回安全 500；基础设施错误链中的本地取消/超时按 499/504 处理，明确 4xx 仍保留外层语义。包装链中的带类型空指针会被跳过，单独返回带类型的空指针时按 500 处理。混合聚合错误的 gRPC 指标按本地结构化状态归类。
 
 需要区分入口取消和上游取消的网关路由，可以显式返回 `errors.NormalizeGateway` 的结果。可信 gRPC 路由可显式使用 `errors.ForwardGRPCStatus` 转发允许的原生详情。默认路由继续使用上述映射。见 [网关错误](../errors/README.md#网关错误)。
 

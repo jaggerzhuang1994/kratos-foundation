@@ -2,12 +2,12 @@ package errors
 
 import (
 	"encoding/json"
-	stderrors "errors"
 	"net/http"
 	"strconv"
 
 	"github.com/go-kratos/kratos/v2/errors"
 	httpstatus "github.com/go-kratos/kratos/v2/transport/http/status"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/env"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -55,37 +55,26 @@ func (e *Error) GRPCStatus() *status.Status {
 	return s
 }
 
-// GRPCStatus 读取错误链中原始的 gRPC 状态；缺失时返回 nil。包装文本不改写状态消息。
+// GRPCStatus 读取错误链中第一个非空的原始 gRPC 状态，保留原始消息。
 func GRPCStatus(err error) *status.Status {
-	if native := grpcStatusFrom(err); native != nil {
-		return native.GRPCStatus()
-	}
-	return nil
-}
-
-type grpcStatusError interface {
-	error
-	GRPCStatus() *status.Status
-}
-
-func grpcStatusFrom(err error) grpcStatusError {
-	var native grpcStatusError
-	if stderrors.As(err, &native) && !errtree.IsNil(native) {
-		return native
-	}
-	return nil
+	return errstatus.FirstGRPC(err)
 }
 
 // FromError 从普通错误、包装链或 gRPC 状态恢复本包错误。
 func FromError(err error) *Error {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return nil
 	}
-	if se := localStatus(err); se != nil {
+	state := errstatus.Resolve(err)
+	if se := localStatus(state.Local); se != nil {
 		return se
 	}
-	gs := GRPCStatus(err)
+	gs := state.GRPC
 	if gs == nil {
+		// 聚合错误的 Error 方法可能直接调用空指针子节点。
+		if state.HasTypedNil {
+			return New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
+		}
 		return New(errors.UnknownCode, errors.UnknownReason, err.Error())
 	}
 	restored, _ := fromGRPCStatus(gs)

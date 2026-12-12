@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
@@ -222,7 +223,7 @@ func (e *Error) ValidationError() []*ValidationError {
 
 // ErrStack 返回错误链中保存的调用栈和原因。
 func ErrStack(err error) string {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return ""
 	}
 	return FromError(err).ErrStack()
@@ -230,7 +231,7 @@ func ErrStack(err error) string {
 
 // ReasonCode 返回错误链中的业务错误码；nil 表示成功。
 func ReasonCode(err error) int {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return 200
 	}
 	return FromError(err).ReasonCode()
@@ -238,7 +239,7 @@ func ReasonCode(err error) int {
 
 // HTTPData 返回错误链携带的 HTTP 响应数据。
 func HTTPData(err error) any {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return nil
 	}
 	return FromError(err).HTTPData()
@@ -246,14 +247,14 @@ func HTTPData(err error) any {
 
 // HTTPHeaders 返回错误链携带的 HTTP 响应头。
 func HTTPHeaders(err error) http.Header {
-	if err == nil {
+	if errtree.IsNil(err) {
 		return http.Header{}
 	}
 	return FromError(err).HTTPHeaders()
 }
 
 func storedStack(err error) string {
-	if local, ok := err.(statusError); ok {
+	if local, ok := err.(errstatus.Structured); ok {
 		return local.GetMetadata()[mdErrStackKey]
 	}
 	if remote, ok := err.(interface{ GRPCStatus() *status.Status }); ok {

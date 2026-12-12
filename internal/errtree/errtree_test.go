@@ -31,6 +31,59 @@ func TestIsNil(t *testing.T) {
 	}
 }
 
+type panickingNilError struct{}
+
+func (e *panickingNilError) Error() string { return "panicking" }
+func (e *panickingNilError) Unwrap() error {
+	if e == nil {
+		panic("nil unwrap")
+	}
+	return nil
+}
+
+func TestIsSkipsTypedNilNodes(t *testing.T) {
+	var typedNil *panickingNilError
+	if !Is(nil, nil) || !Is(typedNil, nil) || Is(errors.New("x"), nil) {
+		t.Fatal("nil target handling changed")
+	}
+	wrapped := fmt.Errorf("wrap: %w", typedNil)
+	joined := errors.Join(typedNil, canceledAlias{cause: errors.New("other")})
+	if Is(wrapped, context.Canceled) {
+		t.Fatal("typed-nil matched Canceled")
+	}
+	if !Is(joined, context.Canceled) {
+		t.Fatal("joined error lost custom Is match after typed-nil")
+	}
+	if !Is(errors.Join(typedNil, fmt.Errorf("call: %w", context.DeadlineExceeded)), context.DeadlineExceeded) {
+		t.Fatal("joined error lost leaf match after typed-nil")
+	}
+}
+
+type customAlias struct{ error }
+
+func (a customAlias) As(target any) bool {
+	out, ok := target.(**nilPointerError)
+	if ok {
+		*out = &nilPointerError{}
+	}
+	return ok
+}
+
+func TestAsSkipsTypedNilNodes(t *testing.T) {
+	var missing *panickingNilError
+	var got *nilPointerError
+	want := &nilPointerError{}
+	if !As(errors.Join(missing, want), &got) || got != want {
+		t.Fatal("missed valid sibling")
+	}
+	if !As(customAlias{errors.New("alias")}, &got) || got == nil {
+		t.Fatal("lost custom As")
+	}
+	if As(fmt.Errorf("wrap: %w", missing), &got) {
+		t.Fatal("matched missing error")
+	}
+}
+
 func TestOnly(t *testing.T) {
 	failure := errors.New("failure")
 	tests := []struct {

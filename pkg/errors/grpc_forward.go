@@ -3,6 +3,7 @@ package errors
 import (
 	"reflect"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/env"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -18,10 +19,7 @@ import (
 // 调用方负责选择已公开的原始消息与详情类型。仅允许列表内的有效详情离开源状态，
 // 诊断信息仍受当前发送端环境约束。业务结构化错误及没有原生状态的错误原样返回。
 func ForwardGRPCStatus(err error, allowedDetails ...proto.Message) error {
-	if err == nil || localStatus(err) != nil {
-		return err
-	}
-	native := GRPCStatus(err)
+	native := errstatus.Resolve(err).GRPC
 	if native == nil || native.Code() == codes.OK || native.Code() > codes.Unauthenticated {
 		return err
 	}
@@ -39,10 +37,17 @@ func ForwardGRPCStatus(err error, allowedDetails ...proto.Message) error {
 
 // NormalizeGRPC 在 gRPC 出口使用显式转发策略，其他错误沿用 Normalize。
 func NormalizeGRPC(err error) error {
-	if forwarded, ok := grpcStatusFrom(err).(*forwardedGRPCError); ok && localStatus(err) == nil {
+	if err == nil {
+		return nil
+	}
+	return normalizeGRPC(err, errstatus.Resolve(err))
+}
+
+func normalizeGRPC(err error, state errstatus.State) error {
+	if forwarded, ok := state.Source.(*forwardedGRPCError); ok {
 		return forwarded
 	}
-	return Normalize(err)
+	return normalize(err, state)
 }
 
 type forwardedGRPCError struct {

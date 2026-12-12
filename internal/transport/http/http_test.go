@@ -18,6 +18,7 @@ import (
 
 	kratosjson "github.com/go-kratos/kratos/v2/encoding/json"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -354,6 +355,49 @@ func TestEncoderKeepsLegacyErrorDataConsistent(t *testing.T) {
 	}
 	if response.Metadata["http_data"] != `{"field":"latest"}` {
 		t.Fatalf("legacy payload does not match data: %s", recorder.Body)
+	}
+}
+
+func TestEncoderPrefersGatewaySingletonHeaders(t *testing.T) {
+	w := httptest.NewRecorder()
+	w.Header().Set("Retry-After", "99")
+	w.Header().Add("Www-Authenticate", "Basic")
+	err := foundationerrors.NewHTTPResponseError(503, "BUSY", "busy").WithHTTPHeaders(http.Header{
+		"Retry-After": {"3"}, "Www-Authenticate": {"Bearer"}, "X-Trace": {"a", "b"},
+	})
+	Encoder()(w, httptest.NewRequest(http.MethodGet, "/", nil), err)
+	if !slices.Equal(w.Header().Values("Retry-After"), []string{"99"}) ||
+		!slices.Equal(w.Header().Values("Www-Authenticate"), []string{"Basic", "Bearer"}) ||
+		!slices.Equal(w.Header().Values("X-Trace"), []string{"a", "b"}) {
+		t.Fatalf("outgoing headers = %v", w.Header())
+	}
+	var body errResponse
+	if e := json.Unmarshal(w.Body.Bytes(), &body); e != nil {
+		t.Fatal(e)
+	}
+	for _, key := range []string{"http_header", "http_headers"} {
+		if strings.Contains(body.Metadata[key], "Retry-After") {
+			t.Fatalf("stale retry metadata: %s", body.Metadata[key])
+		}
+	}
+	if err.HTTPHeaders().Get("Retry-After") != "3" {
+		t.Fatal("mutated upstream headers")
+	}
+}
+
+func TestDecoderSafeDiagnostics(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	const raw = "<html>synthetic-private</html>"
+	for _, tc := range []struct{ header, want string }{
+		{"text/html; charset=utf-8", "text/html"}, {"", "unknown"}, {"invalid synthetic-private", "unknown"},
+	} {
+		res := &http.Response{StatusCode: 502, Status: "502 Bad Gateway", Header: http.Header{"Content-Type": {tc.header}}, Body: io.NopCloser(strings.NewReader(raw))}
+		err := Decoder()(request.WithDebug(t.Context()), res)
+		cause := errors.Unwrap(err)
+		var syntax *json.SyntaxError
+		if !errors.As(cause, &syntax) || !strings.Contains(cause.Error(), fmt.Sprintf("content-type=%s, bytes=%d", tc.want, len(raw))) || strings.Contains(cause.Error(), "synthetic-private") {
+			t.Errorf("unsafe or missing diagnostics: %v", cause)
+		}
 	}
 }
 

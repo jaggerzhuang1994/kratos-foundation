@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
@@ -136,7 +137,7 @@ func retryable(tr transport.Transporter, operations []string) bool {
 
 // transient 只把服务不可用视为可重试；熔断打开、超时与业务错误不重试。
 func transient(ctx context.Context, err error, kind transport.Kind) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errtree.Is(err, context.Canceled) || errtree.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	state := foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))

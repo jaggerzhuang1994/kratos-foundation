@@ -11,8 +11,64 @@ import (
 
 // IsNil 报告 err 是否为空，或是否持有带类型的空指针。
 func IsNil(err error) bool {
+	if err == nil {
+		return true
+	}
 	value := reflect.ValueOf(err)
-	return !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil())
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
+// anyMatch 由外到内遍历错误树中所有非空节点（跳过 nil 与带类型空指针），任一节点满足 match 即返回 true。
+func anyMatch(err error, match func(error) bool) bool {
+	if IsNil(err) {
+		return false
+	}
+	if match(err) {
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return anyMatch(wrapped.Unwrap(), match)
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if anyMatch(child, match) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Is 语义同标准库 errors.Is，但跳过链路中的带类型空指针节点，避免触发第三方 Unwrap/Is 空指针解引用。
+func Is(err, target error) bool {
+	if IsNil(target) {
+		return IsNil(err)
+	}
+	comparable := reflect.TypeOf(target).Comparable()
+	return anyMatch(err, func(node error) bool {
+		if comparable && node == target {
+			return true
+		}
+		if custom, ok := node.(interface{ Is(error) bool }); ok {
+			return custom.Is(target)
+		}
+		return false
+	})
+}
+
+// As 查找第一个非空匹配，保留自定义 As 语义，跳过无法安全调用方法的空指针。
+func As[T error](err error, target *T) bool {
+	return anyMatch(err, func(node error) bool {
+		value, ok := node.(T)
+		if !ok {
+			custom, ok := node.(interface{ As(any) bool })
+			if !ok || !custom.As(&value) || IsNil(value) {
+				return false
+			}
+		}
+		*target = value
+		return true
+	})
 }
 
 // Every 报告 err 的每个分支是否都满足 match。
