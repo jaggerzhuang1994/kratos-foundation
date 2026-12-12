@@ -214,7 +214,7 @@ func TestExternalConsulSnapshotUpdateDeletionAndStop(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	put(`{"feature":{"value":1}}`)
+	put(`{"feature":{"value":1,"only_consul":11}}`)
 	sources, err := newSources(client, PathList{prefix + "/*.json"})
 	if err != nil {
 		t.Fatal(err)
@@ -229,60 +229,47 @@ func TestExternalConsulSnapshotUpdateDeletionAndStop(t *testing.T) {
 	}
 	defer cleanup()
 	type feature struct {
-		Value int `json:"value"`
+		Value      int `json:"value"`
+		OnlyConsul int `json:"only_consul"`
 	}
 	hot, stop, err := foundationconfig.NewHotReloadValue[feature](manager, "feature")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
-	wait := func(want int) {
+	wait := func(want feature) {
 		t.Helper()
 		timer := time.NewTicker(5 * time.Millisecond)
 		defer timer.Stop()
 		for {
 			current, _ := hot.GetCurrent()
-			if current.Value == want {
+			if *current == want {
 				return
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatalf("config value=%d want=%d", current.Value, want)
+				t.Fatalf("config=%+v want=%+v", *current, want)
 			case <-timer.C:
 			}
 		}
 	}
-	wait(1)
+	wait(feature{Value: 1, OnlyConsul: 11})
 	start := time.Now()
-	put(`{"feature":{"value":2}}`)
-	wait(2)
+	put(`{"feature":{"value":2,"only_consul":22}}`)
+	wait(feature{Value: 2, OnlyConsul: 22})
 	t.Logf("update visible=%s", time.Since(start))
-	// 删除整个前缀会产生空快照；官方 merge 不撤销旧缓存（见 README“KV 监听”）。
+	// 删除前缀后，value 回退到 base.json 的显式零值，只有 Consul 提供的字段保留缓存。
 	if _, err := client.KV().DeleteTree(prefix, new(consulapi.WriteOptions).WithContext(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	// 等待超过一个扫描周期，确认空快照已被处理且旧值保持不变。
-	retain := time.NewTimer(3 * time.Second)
-	defer retain.Stop()
-	for kept := false; !kept; {
-		select {
-		case <-ctx.Done():
-			t.Fatal("context expired while checking retained value")
-		case <-retain.C:
-			kept = true
-		case <-time.After(50 * time.Millisecond):
-		}
-		if current, _ := hot.GetCurrent(); current.Value != 2 {
-			t.Fatalf("value after prefix deletion=%d want retained 2", current.Value)
-		}
-	}
+	wait(feature{Value: 0, OnlyConsul: 22})
 	// 空快照之后监听仍然有效，重新写入的值继续生效。
-	put(`{"feature":{"value":3}}`)
-	wait(3)
+	put(`{"feature":{"value":3,"only_consul":33}}`)
+	wait(feature{Value: 3, OnlyConsul: 33})
 	stop()
 	start = time.Now()
 	cleanup()
-	t.Logf("deletion kept cached value; later update applied; cleanup=%s", time.Since(start))
+	t.Logf("deletion restored base value and kept Consul-only field; later update applied; cleanup=%s", time.Since(start))
 }
 
 func TestYAMLPatternFiltersAndSortsEverySnapshot(t *testing.T) {

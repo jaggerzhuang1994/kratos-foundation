@@ -16,7 +16,7 @@ MySQL 的固定密码仅是本地临时测试 fixture，不得用于生产。所
 | Kafka 批量 | 1/32/128，单分区，1KiB 固定种子伪随机内容，预先填充积压，真实同步提交 | Handler 无业务 I/O，不能直接替业务选择最优参数；不修改默认值 |
 | MySQL | Foundation 驱动真实建连、事务回滚、截止时间取消慢查询。在 `translate_error` 开启和关闭时分别验证主键、唯一索引、索引重名、外键、CHECK 与非空约束错误识别 | 不覆盖业务 schema、复杂 SQL、数据库主从切换 |
 | Redis | 任务队列 Lua 延迟/重试/租约回收和旧 token 拒绝；两客户端互斥、跨原始 TTL 续租与释放；连接 kill/重连/关闭 | 不是 Redis 节点故障、主从切换或网络分区测试 |
-| Consul | 公共配置源与 Manager，热更新；删除前缀后按官方 merge 保留旧值、后续写入继续生效；取消 blocking query 停机 | 单开发节点，无 ACL/TLS 或多节点一致性故障 |
+| Consul | 验证公共配置源与 Manager 的热更新。删除前缀后，有低优先级来源的字段回退到该来源的值（含显式零值），仅由 Consul 提供的字段保留旧值。验证后续写入仍生效，停机时取消 blocking query | 单开发节点，无 ACL/TLS 或多节点一致性故障 |
 | Consul 注册 | gRPC 健康检查：未就绪实例变为 critical 并被发现过滤、不被注销，恢复后重新可见 | 容器内 Consul 经 `host.docker.internal` 访问测试进程；Linux 依赖 `host-gateway` 与 docker0 网关，仅在 Docker Desktop（macOS）实际运行过 |
 | 资源 | 20 次 Kafka 客户端创建/ping/关闭后的 goroutine/GC 堆快照；CPU/分配剖析；容器运行结束时资源快照 | 短样本可识别明显累积，不能证明长期无泄漏，容器快照不是峰值 |
 
