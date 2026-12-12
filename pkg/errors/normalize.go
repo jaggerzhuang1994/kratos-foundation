@@ -103,19 +103,24 @@ func Normalize(err error) error {
 	}
 	if gs := GRPCStatus(err); gs != nil {
 		se, explicit := fromGRPCStatus(gs)
-		// 无结构化详情的服务端状态可能直接包含 driver 原文，不能公开。
 		if explicit {
 			return se.WithCause(err)
 		}
-		switch gs.Code() {
-		case codes.Canceled:
-			return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
-		case codes.DeadlineExceeded:
-			return New(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", "Gateway Timeout").WithCause(err)
-		}
-		if se.Code >= 400 && se.Code < 500 {
-			return se.WithCause(err)
-		}
+		return normalizeBareGRPC(se, gs.Code(), err)
+	}
+	return unknownError(err)
+}
+
+// 无结构化详情的 gRPC 服务端故障可能包含驱动原文，网关与普通出口共用脱敏规则。
+func normalizeBareGRPC(se *Error, code codes.Code, err error) *Error {
+	switch code {
+	case codes.Canceled:
+		return New(499, "CLIENT_CANCELED", "Client Closed Request").WithCause(err)
+	case codes.DeadlineExceeded:
+		return New(http.StatusGatewayTimeout, "DEADLINE_EXCEEDED", "Gateway Timeout").WithCause(err)
+	}
+	if se.Code >= 400 && se.Code < 500 {
+		return se.WithCause(err)
 	}
 	return unknownError(err)
 }

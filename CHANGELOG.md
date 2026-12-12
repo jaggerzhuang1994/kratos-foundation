@@ -6,6 +6,7 @@
 
 ### 修复
 
+- 构建工具链和测试镜像更新至 Go 1.26.12，根模块升级 `golang.org/x/net` 至 v0.64.0，修复标准库及 HTTP/2 依赖的已知漏洞。
 - 请求访问日志从同一个错误状态读取 `code` 和 `reason`。客户端逐次记录 `attempt`，最后一次同时记录 `attempts` 与整次调用的 `result`。
 - Queue 写回失败日志补充任务 ID、写回操作和对应任务的 trace，便于关联退避与任务执行结果。
 - HTTP 转发重编码错误体时保留业务响应头。客户端兼容仅在 metadata 中携带业务码、数据或响应头的旧响应。
@@ -18,12 +19,14 @@
 
 ### 新增
 
-- 网关可显式使用 `NormalizeGateway` 按入口取消、出站预算和已收到的响应归因。确认收到 gRPC 响应后，即使没有 `ErrorInfo`，稍后的入口取消也不会覆盖已交付的非取消状态。可信 gRPC 路由可用 `ForwardGRPCStatus` 按详情类型放行原生状态。两项能力均需路由显式启用。
+- 网关可显式使用 `NormalizeGateway` 按入口取消、出站预算和已收到的响应归因。确认收到 gRPC 响应后，已交付的非取消状态优先于后续取消或超时，包括通过 `errors.Join` 合并的错误。可信 gRPC 路由可用 `ForwardGRPCStatus` 按详情类型放行原生状态。两项能力均需路由显式启用。
 
 ### 升级风险
 
+- 下游服务需将构建镜像和 CI 工具链升级至 Go 1.26.12 或更高修复版本，依赖库的 `toolchain` 指令不会强制下游同步升级。核对最终模块版本，升级 `x/net` 也会提高 `x/crypto`、`x/sync`、`x/sys` 和 `x/text` 的最低选用版本。
 - HTTP 错误正文缺少顶层 `code` 时，客户端优先读取 `metadata.reason_code`，缺失或无效时回退到 HTTP 状态码。原先依赖缺省值 0 的调用方需调整判断。显式 `code=0` 不变。缺少 `data` 时读取 `metadata.http_data`，显式 `null` 不回填。
-- 在大小限制内完整读完的 HTTP 错误响应，包括空正文和非 JSON 响应，转发时会保留过滤后的实际业务头。错误正文只能补齐缺失的 `Retry-After`。旧客户端如从 JSON 读取 `Set-Cookie`，需改读实际响应头。对外网关须核对各路由允许转发的头，尤其是 Cookie。
+- 在大小限制内完整读完的 HTTP 错误响应，包括空正文和非 JSON 响应，转发时会保留过滤后的实际业务头。错误正文只能补齐缺失的 `Retry-After`。重编码时清除原正文的摘要和缓存校验头。
+- HTTP 错误转发不再自动下发上游 `Set-Cookie` 和 `Access-Control-*`，兼容 JSON 也不会携带它们。依赖上游登录态写入或清除的路由需在当前服务显式设置允许的 Cookie，跨域策略由当前服务配置。客户端可从 `HTTPHeaders()` 读取上游实际返回的 Cookie。
 - 包装后的 gRPC 错误使用原始状态消息。依赖包装前缀或完整错误文本的逻辑应改用状态码和 reason。客户端收到完整错误响应后，后续取消或超时可能不再覆盖该状态。读取错误正文时发生的本地取消或超时按本地错误返回。
 - `server.request.failed` 新增带 cause 的本地 4xx WARN。仅统计服务端故障时按 ERROR 或 5xx 过滤。禁止诊断时，4xx 日志只有 `cause_type`，没有 `error` 和 `error.detail`。客户端重试逐次记录，按最后一条的 `result` 统计整次调用。按 `code`、`reason` 聚合的告警需核对原生 gRPC 状态和 HTTP 读体失败的归类。
 - 从 v2.16.0 直接升级还需检查下方 v2.16.1 的 WebSocket 握手、子协议优先级和 Cron 名称匹配变化。

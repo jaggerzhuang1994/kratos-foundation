@@ -643,6 +643,16 @@ func (s errorHopHealthServer) Check(ctx context.Context, _ *healthpb.HealthCheck
 	return nil, s.handle(ctx)
 }
 
+type errorHopListener struct {
+	net.Listener
+	ready func()
+}
+
+func (l errorHopListener) Accept() (net.Conn, error) {
+	l.ready()
+	return l.Listener.Accept()
+}
+
 func newErrorHopClient(
 	t *testing.T, protocol config_pb.Protocol, handle func(context.Context) error, options ...kratosgrpc.ServerOption,
 ) (func(context.Context) error, *logRecorder, *logRecorder) {
@@ -659,6 +669,7 @@ func newErrorHopClient(
 		Metrics: &config_pb.HttpServerOption_Metrics{Disable: proto.Bool(true)},
 	}}
 	var httpHandler foundationserver.HTTPServer
+	var accepting chan struct{}
 	var target string
 	if protocol == config_pb.Protocol_HTTP {
 		spec.HTTP().Register(func(srv foundationserver.HTTPServer) error {
@@ -674,7 +685,9 @@ func newErrorHopClient(
 		}
 		t.Cleanup(func() { _ = listener.Close() })
 		target = "passthrough:///" + listener.Addr().String()
-		grpcOptions := append([]kratosgrpc.ServerOption{kratosgrpc.Listener(listener)}, options...)
+		accepting = make(chan struct{})
+		readyListener := errorHopListener{Listener: listener, ready: sync.OnceFunc(func() { close(accepting) })}
+		grpcOptions := append([]kratosgrpc.ServerOption{kratosgrpc.Listener(readyListener)}, options...)
 		spec.GRPC().Option(grpcOptions...).Register(func(srv foundationserver.GRPCServer) error {
 			healthpb.RegisterHealthServer(srv, errorHopHealthServer{handle: handle})
 			return nil
@@ -708,6 +721,12 @@ func newErrorHopClient(
 				t.Error("gRPC server did not stop")
 			}
 		})
+		// 预先取消的调用不会建立连接。等待 Serve 进入 Accept，避免清理时 Stop 先于 Serve。
+		select {
+		case <-accepting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("gRPC server did not start accepting connections")
+		}
 	}
 	result, err := builder.build(t.Context(), newClientSpec("error-hop", &config_pb.ClientOption{
 		Protocol: protocol.Enum(), Target: target,

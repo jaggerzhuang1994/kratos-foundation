@@ -28,12 +28,18 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 	ingressErr := ctx.Err()
 	outboundExpired := !received && stderrors.Is(upstream.ContextErr, context.DeadlineExceeded)
 	outboundCanceled := !received && stderrors.Is(upstream.ContextErr, context.Canceled)
-	nativeCode := codes.OK
+	upstreamCanceled := false
 	if explicit == nil {
 		if native := GRPCStatus(err); native != nil {
-			nativeCode = native.Code()
+			upstreamCanceled = native.Code() == codes.Canceled
 			if state, ok := fromGRPCStatus(native); ok {
 				explicit = state
+			} else if received && native.Code() != codes.OK && !upstreamCanceled {
+				// 只用已交付的原生状态决定出口，Join 中的取消仍保留在原始错误链里。
+				if native.Code() == codes.Unavailable {
+					return gatewayStatus(New(http.StatusServiceUnavailable, "UNAVAILABLE", "Service Unavailable"), err)
+				}
+				return gatewayStatus(normalizeBareGRPC(state, native.Code(), err), err)
 			}
 		}
 	}
@@ -42,28 +48,19 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 		return gatewayStatus(explicit, err)
 	}
 
-	// 已确认交付的原生状态即使没有 ErrorInfo，也优先于稍后发生的入口取消。
 	// 两端都取消时仍由入口决定归因。
-	if !received || nativeCode == codes.OK || nativeCode == codes.Canceled {
-		switch ingressErr {
-		case context.Canceled:
-			state := New(499, "CLIENT_CANCELED", "Client Closed Request")
-			return gatewayCancellation(state, err, "caller")
-		case context.DeadlineExceeded:
-			return gatewayTimeout(err)
-		}
+	switch ingressErr {
+	case context.Canceled:
+		state := New(499, "CLIENT_CANCELED", "Client Closed Request")
+		return gatewayCancellation(state, err, "caller")
+	case context.DeadlineExceeded:
+		return gatewayTimeout(err)
 	}
 
 	if received {
-		if inferredCancellation(explicit) || nativeCode == codes.Canceled {
+		if inferredCancellation(explicit) || upstreamCanceled {
 			state := New(http.StatusBadGateway, "UPSTREAM_CANCELED", "Bad Gateway")
 			return gatewayCancellation(state, err, "upstream")
-		}
-		if nativeCode == codes.DeadlineExceeded {
-			return gatewayTimeout(err)
-		}
-		if nativeCode == codes.Unavailable {
-			return gatewayStatus(New(http.StatusServiceUnavailable, "UNAVAILABLE", "Service Unavailable"), err)
 		}
 	} else if outboundExpired {
 		return gatewayTimeout(err)

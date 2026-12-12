@@ -55,6 +55,10 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 		{name: "explicit five hundred", ctx: ctx, err: New(500, "REJECTED", "declared").WithCause(context.Canceled), code: 500, reason: "REJECTED"},
 		{name: "explicit cancellation", ctx: ctx, err: New(499, "JOB_CANCELED", "job was canceled"), upstream: observed, code: 499, reason: "JOB_CANCELED"},
 		{name: "joined explicit rejection", ctx: ctx, err: stderrors.Join(context.Canceled, New(403, "FORBIDDEN", "denied")), upstream: observed, code: 403, reason: "FORBIDDEN"},
+		{name: "joined delivered denial", ctx: canceled, err: stderrors.Join(status.Error(codes.PermissionDenied, "denied"), context.Canceled), upstream: observed, code: 403},
+		{name: "joined delivered not found", ctx: expired, err: fmt.Errorf("relay: %w", stderrors.Join(context.DeadlineExceeded, status.Error(codes.NotFound, "missing"))), upstream: observed, code: 404},
+		{name: "joined delivered internal", ctx: ctx, err: stderrors.Join(status.Error(codes.Internal, "private"), context.Canceled), upstream: observed, code: 500, reason: "UNKNOWN"},
+		{name: "joined unconfirmed denial", ctx: canceled, err: stderrors.Join(status.Error(codes.PermissionDenied, "denied"), context.Canceled), code: 499, reason: "CLIENT_CANCELED", source: "caller"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			translated := NormalizeGateway(tc.ctx, tc.err, tc.upstream)

@@ -73,12 +73,8 @@ func Encoder() kratoshttp.EncodeErrorFunc {
 			body = []byte(internalServerErrorBody)
 			statusCode = nethttp.StatusInternalServerError
 		}
-		// 响应体已重编码，长度由当前传输层计算。
-		for key := range w.Header() {
-			if strings.EqualFold(key, "Content-Length") {
-				delete(w.Header(), key)
-			}
-		}
+		// 写入方可能已为原正文设置了长度或摘要。保留当前压缩中间件的编码。
+		stripBodyValidators(w.Header())
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(body)
@@ -105,6 +101,14 @@ func errorResponseHeaders(se *errors.Error) nethttp.Header {
 		}
 	}
 	stripTransportHeaders(headers)
+	if errors.HTTPResponseReceived(se) {
+		// 上游 Cookie 和跨域策略只供客户端读取，当前服务自行决定对外策略。
+		for key := range headers {
+			if key == "Set-Cookie" || strings.HasPrefix(key, "Access-Control-") {
+				delete(headers, key)
+			}
+		}
+	}
 	return headers
 }
 
@@ -138,9 +142,20 @@ func stripTransportHeaders(headers nethttp.Header) {
 	for _, name := range []string{
 		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
 		"Te", "Trailer", "Transfer-Encoding", "Upgrade",
-		"Content-Length", "Content-Type", "Content-Encoding", "Date", "Server",
+		"Content-Type", "Content-Encoding", "Date", "Server",
 	} {
 		headers.Del(name)
+	}
+	stripBodyValidators(headers)
+}
+
+// 重编码后的 JSON 不再对应原表示的长度、摘要或缓存校验信息。
+func stripBodyValidators(headers nethttp.Header) {
+	for key := range headers {
+		switch nethttp.CanonicalHeaderKey(key) {
+		case "Content-Length", "Content-Md5", "Digest", "Content-Digest", "Repr-Digest", "Etag", "Last-Modified":
+			delete(headers, key)
+		}
 	}
 }
 

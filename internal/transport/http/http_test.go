@@ -243,10 +243,68 @@ func TestForwardedLegacyErrorKeepsBusinessHeadersWithoutTransportHeaders(t *test
 			t.Fatal(err)
 		}
 		if recorder.Header().Get("Content-Encoding") != currentEncoding || recorder.Header().Get("Retry-After") != "3" ||
-			recorder.Header().Get("Set-Cookie") != "session=synthetic; HttpOnly" || recorder.Header().Get("Date") != "" ||
+			recorder.Header().Get("Set-Cookie") != "" || recorder.Header().Get("Date") != "" ||
 			strings.Contains(recorder.Body.String(), "session=synthetic") || strings.Contains(strings.ToLower(recorder.Body.String()), "transfer-encoding") {
 			t.Fatalf("forwarded headers=%v, metadata=%v", recorder.Header(), response.Metadata)
 		}
+	}
+}
+
+func TestReencodedErrorUsesCurrentResponsePolicy(t *testing.T) {
+	for _, body := range []string{`{"message":"busy"}`, "busy", ""} {
+		t.Run(body, func(t *testing.T) {
+			upstream := http.Header{
+				"Set-Cookie":                       {"upstream=1", "upstream=2"},
+				"access-control-allow-origin":      {"https://upstream.example"},
+				"Access-Control-Allow-Credentials": {"true"},
+				"Retry-After":                      {"30"}, "X-Request-Id": {"trace"},
+			}
+			stale := []string{"ETag", "Digest", "Content-MD5", "Content-Digest", "Repr-Digest", "Last-Modified"}
+			for _, name := range stale {
+				upstream.Set(name, "stale")
+			}
+			err := Decoder()(t.Context(), &http.Response{
+				StatusCode: 503, Status: "503 Service Unavailable", Header: upstream,
+				Body: io.NopCloser(strings.NewReader(body)),
+			})
+			received := foundationerrors.HTTPHeaders(err)
+			if !slices.Equal(received.Values("Set-Cookie"), upstream.Values("Set-Cookie")) {
+				t.Fatal("caller lost upstream cookies")
+			}
+			w := httptest.NewRecorder()
+			w.Header().Set("Access-Control-Allow-Origin", "https://local.example")
+			w.Header().Add("Set-Cookie", "local=1")
+			for _, name := range stale {
+				w.Header().Set(name, "stale")
+			}
+			Encoder()(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("relay: %w", err))
+			for _, name := range stale {
+				if received.Get(name) != "" || w.Header().Get(name) != "" || upstream.Get(name) != "stale" {
+					t.Errorf("stale or mutated %s: received=%v, outgoing=%v", name, received, w.Header())
+				}
+			}
+			if !slices.Equal(w.Header().Values("Access-Control-Allow-Origin"), []string{"https://local.example"}) ||
+				w.Header().Get("Access-Control-Allow-Credentials") != "" ||
+				!slices.Equal(w.Header().Values("Set-Cookie"), []string{"local=1"}) ||
+				w.Header().Get("Retry-After") != "30" || w.Header().Get("X-Request-Id") != "trace" {
+				t.Errorf("unexpected forwarded headers: %v", w.Header())
+			}
+			for _, value := range []string{"stale", "access-control-", "upstream=", "local=1"} {
+				if strings.Contains(strings.ToLower(w.Body.String()), value) {
+					t.Errorf("response body contains %q: %s", value, w.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestEncoderKeepsLocalCookies(t *testing.T) {
+	cookies := []string{"local=1", "second=2"}
+	err := foundationerrors.New(401, "AUTH", "login").WithHTTPHeaders(http.Header{"Set-Cookie": cookies})
+	w := httptest.NewRecorder()
+	Encoder()(w, httptest.NewRequest(http.MethodGet, "/", nil), err)
+	if !slices.Equal(w.Header().Values("Set-Cookie"), cookies) || strings.Contains(w.Body.String(), "local=1") {
+		t.Fatalf("local cookies changed: %v, %s", w.Header(), w.Body)
 	}
 }
 
