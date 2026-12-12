@@ -4,6 +4,16 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.17.0（2026-12-12）
+
 ### 修复
 
 - 构建工具链和测试镜像更新至 Go 1.26.12，根模块升级 `golang.org/x/net` 至 v0.64.0，修复标准库及 HTTP/2 依赖的已知漏洞。
@@ -29,6 +39,7 @@
 - HTTP 错误转发不再自动下发上游 `Set-Cookie` 和 `Access-Control-*`，兼容 JSON 也不会携带它们。依赖上游登录态写入或清除的路由需在当前服务显式设置允许的 Cookie，跨域策略由当前服务配置。客户端可从 `HTTPHeaders()` 读取上游实际返回的 Cookie。
 - 包装后的 gRPC 错误使用原始状态消息。依赖包装前缀或完整错误文本的逻辑应改用状态码和 reason。客户端收到完整错误响应后，后续取消或超时可能不再覆盖该状态。读取错误正文时发生的本地取消或超时按本地错误返回。
 - `server.request.failed` 新增带 cause 的本地 4xx WARN。仅统计服务端故障时按 ERROR 或 5xx 过滤。禁止诊断时，4xx 日志只有 `cause_type`，没有 `error` 和 `error.detail`。客户端重试逐次记录，按最后一条的 `result` 统计整次调用。按 `code`、`reason` 聚合的告警需核对原生 gRPC 状态和 HTTP 读体失败的归类。
+- 队列停机排空时写回失败会记录 WARN 级别的 `queue.storage.failed`，任务等待租约到期后重新领取。只监控 Worker 异常退出的告警需同时限定 ERROR 级别。
 - 从 v2.16.0 直接升级还需检查下方 v2.16.1 的 WebSocket 握手、子协议优先级和 Cron 名称匹配变化。
 
 <!-- changelog:auto:start -->
@@ -36,7 +47,23 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**修复**
+
+- 升级发布工具链与依赖，修复 gRPC 测试时序、组合错误归因和 HTTP 错误头过滤（`9e9595a`）
+- **errors**：隐去生产 4xx 原因原文并保留已交付的 gRPC 状态和 HTTP 业务头（`f735a8b`）
+- **errors**：补齐网关拒绝和读体取消归因（`eef51bb`）
+- **observability**：修复错误转发和排空诊断边界（`e341ad4`）
+- **errors**：区分完整错误响应并保留转发白名单（`59249cc`）
+- **errors**：收紧网关归因与 gRPC 诊断出口（`a03df0c`）
+- **errors**：统一客户端状态与网关错误翻译（`eff63cf`）
+- **observability**：忽略诊断日志中的空错误指针（`ef244c9`）
+- **observability**：收紧错误转发和诊断边界（`b66a201`）
+- **observability**：保留 HTTP 与 gRPC 多跳错误信息（`0b10b53`）
+- **observability**：关联请求重试结果与队列写回失败（`8b5eacc`）
+
+**测试**
+
+- **http**：检查截断响应测试的资源关闭（`3f5f492`）
 <!-- changelog:auto:end -->
 
 ## v2.16.1（2026-12-03）
@@ -63,6 +90,7 @@
 
 **文档**
 
+- **changelog**：prepare v2.16.1 release notes（`6492cda`）
 - **changelog**：refresh commit records after v2.16.0（`ebcaa48`）
 <!-- changelog:auto:end -->
 
