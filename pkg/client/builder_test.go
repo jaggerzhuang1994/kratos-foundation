@@ -455,10 +455,17 @@ func TestBuilderErrorRoundTripAcrossHTTPAndGRPCHops(t *testing.T) {
 						t.Fatalf("production response carried diagnostics: %s", diagnostics)
 					}
 					traceID := parent.TraceID().String()
-					if !originServerLogs.hasRecord("request failed", map[string]any{
+					wantLog := map[string]any{
 						"event": "server.request.failed", "level": kratoslog.LevelWarn, "trace.id": traceID,
-						"code": 422, "reason": "VALIDATOR", "error": cause,
-					}) {
+						"code": 422, "reason": "VALIDATOR",
+					}
+					if appEnv == "dev" {
+						wantLog["error"] = cause
+					} else {
+						wantLog["cause_type"] = fmt.Sprintf("%T", cause)
+						wantLog["error"], wantLog["error.detail"] = nil, nil
+					}
+					if !originServerLogs.hasRecord("request failed", wantLog) {
 						t.Fatal("origin cause log missing or trace lost")
 					}
 					for _, logs := range []*logRecorder{originClientLogs, relayClientLogs} {

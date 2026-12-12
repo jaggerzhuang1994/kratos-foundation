@@ -42,12 +42,16 @@ func NormalizeGateway(ctx context.Context, err error, upstream UpstreamResult) e
 		return gatewayStatus(explicit, err)
 	}
 
-	switch ingressErr {
-	case context.Canceled:
-		state := New(499, "CLIENT_CANCELED", "Client Closed Request")
-		return gatewayCancellation(state, err, "caller")
-	case context.DeadlineExceeded:
-		return gatewayTimeout(err)
+	// 已确认交付的原生状态即使没有 ErrorInfo，也优先于稍后发生的入口取消。
+	// 两端都取消时仍由入口决定归因。
+	if !received || nativeCode == codes.OK || nativeCode == codes.Canceled {
+		switch ingressErr {
+		case context.Canceled:
+			state := New(499, "CLIENT_CANCELED", "Client Closed Request")
+			return gatewayCancellation(state, err, "caller")
+		case context.DeadlineExceeded:
+			return gatewayTimeout(err)
+		}
 	}
 
 	if received {

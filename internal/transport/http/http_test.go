@@ -300,17 +300,32 @@ func TestEncoderKeepsLegacyErrorDataConsistent(t *testing.T) {
 }
 
 func TestDecoderFallsBackForMalformedBody(t *testing.T) {
-	for _, body := range []string{"not-json", "null"} {
+	for _, body := range []string{"not-json", "null", ""} {
 		t.Run(body, func(t *testing.T) {
 			response := &http.Response{
 				StatusCode: http.StatusBadGateway,
 				Status:     "502 Bad Gateway",
-				Body:       io.NopCloser(strings.NewReader(body)),
+				Header: http.Header{
+					"Retry-After": {"18"}, "X-Request-Id": {"test"},
+					"Connection": {"X-Hop"}, "X-Hop": {"drop"}, "Content-Encoding": {"gzip"},
+				},
+				Body: io.NopCloser(strings.NewReader(body)),
 			}
 			err := Decoder()(t.Context(), response)
 			se := foundationerrors.FromError(err)
 			if se == nil || se.Code != http.StatusBadGateway || se.Message != "502 Bad Gateway" || se.Unwrap() == nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if !foundationerrors.HTTPResponseReceived(err) {
+				t.Fatal("complete error was marked as interrupted")
+			}
+			w := httptest.NewRecorder()
+			Encoder()(w, httptest.NewRequest(http.MethodGet, "/", nil), err)
+			for _, h := range []http.Header{se.HTTPHeaders(), w.Header()} {
+				if h.Get("Retry-After") != "18" || h.Get("X-Request-Id") != "test" ||
+					h.Get("Connection") != "" || h.Get("X-Hop") != "" || h.Get("Content-Encoding") != "" {
+					t.Fatalf("unexpected forwarded headers: %v", h)
+				}
 			}
 		})
 	}

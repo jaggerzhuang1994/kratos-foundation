@@ -209,9 +209,13 @@ func Decoder() kratoshttp.DecodeErrorFunc {
 		}
 		decoded, err := decodeErrorResponse(res, data)
 		if err != nil {
-			return errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
+			decoded = errors.NewHTTPResponseError(res.StatusCode, "", res.Status).WithCause(err)
 		}
-		return decoded
+		// 已完整收到的错误响应共用同一套头部过滤规则，与正文格式无关。
+		headers := receivedErrorHeaders(decoded, res.Header)
+		delete(decoded.Metadata, legacyHTTPHeaderMetadataKey)
+		delete(decoded.Metadata, httpHeadersMetadataKey)
+		return decoded.WithHTTPHeaders(headers)
 	}
 }
 
@@ -240,8 +244,5 @@ func decodeErrorResponse(res *nethttp.Response, body []byte) (*errors.Error, err
 	if json.Valid(wire.Data) {
 		se = se.WithHTTPData(wire.Data)
 	}
-	headers := receivedErrorHeaders(se, res.Header)
-	delete(se.Metadata, legacyHTTPHeaderMetadataKey)
-	delete(se.Metadata, httpHeadersMetadataKey)
-	return se.WithHTTPHeaders(headers), nil
+	return se, nil
 }

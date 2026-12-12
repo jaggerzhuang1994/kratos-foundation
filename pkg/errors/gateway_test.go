@@ -46,6 +46,12 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 		{name: "remote deadline", ctx: ctx, err: status.Error(codes.DeadlineExceeded, "server detail"), upstream: observed, code: 504, reason: "DEADLINE_EXCEEDED"},
 		{name: "remote unavailable", ctx: ctx, err: status.Error(codes.Unavailable, "server detail"), upstream: observed, code: 503, reason: "UNAVAILABLE"},
 		{name: "bare remote rejection", ctx: ctx, err: status.Error(codes.PermissionDenied, "denied"), upstream: observed, code: 403},
+		{name: "delivered permission denied before caller cancellation", ctx: canceled, err: status.Error(codes.PermissionDenied, "denied"), upstream: observed, code: 403},
+		{name: "delivered not found before caller timeout", ctx: expired, err: fmt.Errorf("relay: %w", status.Error(codes.NotFound, "missing")), upstream: observed, code: 404},
+		{name: "delivered unavailable before caller cancellation", ctx: canceled, err: status.Error(codes.Unavailable, "private"), upstream: observed, code: 503, reason: "UNAVAILABLE"},
+		{name: "delivered internal before caller timeout", ctx: expired, err: status.Error(codes.Internal, "private"), upstream: observed, code: 500, reason: "UNKNOWN"},
+		{name: "unconfirmed rejection after caller cancellation", ctx: canceled, err: status.Error(codes.PermissionDenied, "denied"), code: 499, reason: "CLIENT_CANCELED", source: "caller"},
+		{name: "both endpoints canceled", ctx: canceled, err: canceledReply, upstream: observed, code: 499, reason: "CLIENT_CANCELED", source: "caller"},
 		{name: "explicit five hundred", ctx: ctx, err: New(500, "REJECTED", "declared").WithCause(context.Canceled), code: 500, reason: "REJECTED"},
 		{name: "explicit cancellation", ctx: ctx, err: New(499, "JOB_CANCELED", "job was canceled"), upstream: observed, code: 499, reason: "JOB_CANCELED"},
 		{name: "joined explicit rejection", ctx: ctx, err: stderrors.Join(context.Canceled, New(403, "FORBIDDEN", "denied")), upstream: observed, code: 403, reason: "FORBIDDEN"},
@@ -59,6 +65,9 @@ func TestNormalizeGatewayUsesRequestAndResponseFacts(t *testing.T) {
 				}
 				if !stderrors.Is(output, tc.err) {
 					t.Fatalf("lost error chain: %v", output)
+				}
+				if got.Message == "private" {
+					t.Fatalf("exposed transport message: %v", got)
 				}
 				if source := ServerStatus(output, transport.KindHTTP).CancellationSource; source != tc.source {
 					t.Fatalf("cancellation source = %q, want %q", source, tc.source)

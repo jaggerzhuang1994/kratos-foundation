@@ -10,6 +10,7 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/env"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	stdgrpc "google.golang.org/grpc"
@@ -53,13 +54,19 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 					}),
 				).Error("request failed")
 			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil {
-				requestLogger(logger, ctx).With(
+				rejection := requestLogger(logger, ctx).With(
 					"event", "server.request.failed",
 					"code", int(err.Code),
 					"reason", err.Reason,
-					"error", cause,
-					"error.detail", kratoslog.Valuer(func(context.Context) any { return err.ErrStack() }),
-				).Warn("request failed")
+				)
+				// 解析错误可能包含输入原文，旧错误的格式化还可能展开响应头。
+				if env.ExposeDiagnostics() {
+					rejection = rejection.With("error", cause,
+						"error.detail", kratoslog.Valuer(func(context.Context) any { return err.ErrStack() }))
+				} else {
+					rejection = rejection.With("cause_type", fmt.Sprintf("%T", cause))
+				}
+				rejection.Warn("request failed")
 			}
 			return reply, normalized
 		}
