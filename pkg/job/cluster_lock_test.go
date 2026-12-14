@@ -152,49 +152,78 @@ func TestClusterLockErrorsAndValidation(t *testing.T) {
 
 type blockingRefreshLocker struct {
 	memoryLocker
-	entered chan struct{}
+	entered chan context.Context
+	resume  chan struct{}
+}
+
+func newBlockingRefreshLocker(t *testing.T) *blockingRefreshLocker {
+	l := &blockingRefreshLocker{entered: make(chan context.Context, 1), resume: make(chan struct{})}
+	t.Cleanup(func() { close(l.resume) })
+	return l
 }
 
 func (l *blockingRefreshLocker) TryLock(context.Context, string, time.Duration) (lock.Lease, error) {
-	return &blockingRefreshLease{entered: l.entered}, nil
+	return &blockingRefreshLease{locker: l}, nil
 }
 
 type blockingRefreshLease struct {
 	memoryLease
-	entered chan struct{}
+	locker *blockingRefreshLocker
 }
 
 func (l *blockingRefreshLease) Refresh(ctx context.Context, _ time.Duration) error {
-	close(l.entered)
-	<-ctx.Done()
-	return ctx.Err()
+	l.locker.entered <- ctx
+	// 模拟已发出的 Redis 请求，取消 Context 不会中断网络读取。
+	<-l.locker.resume
+	return nil
 }
 
 func TestClusterLockStopsInFlightRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		locker := &blockingRefreshLocker{entered: make(chan struct{})}
-		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(context.Context) error { <-locker.entered; return nil }))
+		locker := newBlockingRefreshLocker(t)
+		var refreshCtx context.Context
+		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(context.Context) error {
+			refreshCtx = <-locker.entered
+			return nil
+		}))
 		start := time.Now()
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		if err := run(ctx); err != nil {
+		if err := run(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if elapsed := time.Since(start); elapsed != time.Second {
-			t.Fatalf("run waited for refresh after task returned: %v", elapsed)
+		if elapsed := time.Since(start); elapsed != time.Second || refreshCtx.Err() != context.Canceled {
+			t.Fatalf("task returned after %v, refresh error = %v", elapsed, refreshCtx.Err())
 		}
 	})
 }
 
 func TestClusterLockRefreshTimeoutCancelsTask(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		locker := &blockingRefreshLocker{entered: make(chan struct{})}
-		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		locker := newBlockingRefreshLocker(t)
+		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		err := run(ctx)
-		if !errors.Is(err, errClusterLockLost) || !errors.Is(err, context.Canceled) {
-			t.Fatalf("refresh timeout: %v", err)
+		// 第一次续租阻塞到下一轮结束。第二轮不能堆积请求，第三轮应恢复续租。
+		for i, want := range []int{1, 0, 1} {
+			start := time.Now()
+			err := run(ctx)
+			if !errors.Is(err, errClusterLockLost) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("run %d: refresh timeout: %v", i, err)
+			}
+			if elapsed := time.Since(start); elapsed != 2*time.Second {
+				t.Fatalf("run %d: lost lock after %v, want one interval plus one refresh budget", i, elapsed)
+			}
+			if got := len(locker.entered); got != want {
+				t.Fatalf("run %d: started %d refreshes, want %d", i, got, want)
+			}
+			if want == 1 {
+				<-locker.entered
+			} else {
+				locker.resume <- struct{}{}
+			}
+			time.Sleep(2 * time.Second) // 按 4s 周期触发。
 		}
 	})
 }

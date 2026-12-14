@@ -230,7 +230,9 @@ spec.Job().RegisterCron("settle", "@every 1m", task,
 ```
 
 - 触发时先过本地并发策略，再 `TryLock`；拿到租约的实例执行，其余实例跳过本轮，记 `job_triggers_skipped_total{reason="cluster_locked"}` 和 DEBUG `job.trigger.skipped`，不计一次执行。
-- 执行期间每 `ttl/3` 续租，单次续租预算为 `ttl/3`。任务返回时会取消在途续租并等待退出，Locker 必须响应 Context 取消。执行期间续租超时或失败时无法确认租约仍有效，任务 Context 以 `job cluster lock lost` 为原因取消，记录 WARN `job.cluster_lock.lost`，本轮结果带该错误交给 `WithErrorHandler`。任务必须响应 Context 取消。
+- 执行期间每 `ttl/3` 续租，单次续租预算为 `ttl/3`。续租失败或到期仍未确认时，立即以 `job cluster lock lost` 取消任务 Context，记录 WARN `job.cluster_lock.lost`，本轮结果带该错误交给 `WithErrorHandler`。任务必须响应 Context 取消。
+- 任务结束时取消续租，只等待续租调度退出。已发出的请求仍可能在后端生效，迟到的响应不会改变任务结果。每个注册任务最多一个在途续租，后续轮次等待上次请求完成的时间计入本次续租预算。
+- [Redis 锁](../../contrib/lock/redis/README.md)请保留有限的读写超时。自定义 `Lease.Refresh` 需要响应取消或限制 I/O 时间，否则一个未返回的调用会一直占用该任务的续租名额。
 - 执行结束后**不主动释放**：租约保留到 TTL 自然过期，吸收副本间的时钟偏差，防止另一实例在同一触发点稍晚再执行一次。因此 `ttl` 应大于副本间可能的时钟偏差、小于调度间隔，且不小于 1s；执行时长超过调度间隔时，下一轮会在租约续期期间被跳过。
 - `key` 为空时使用 `job:<任务名>`；多个应用共享同一 Redis 时应带上应用名，避免同名任务互相阻塞。
 - 取锁出错（如 Redis 不可用）时本轮不执行并返回错误，宁可漏跑一轮也不在无锁状态下多实例执行；需要“至少执行一次”的任务应自行设计补偿。
