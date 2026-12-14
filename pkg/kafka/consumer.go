@@ -61,9 +61,6 @@ func (c *consumer) Consume(ctx context.Context, handler DeliveryHandler) error {
 	if handler == nil {
 		return errors.New("kafka queue delivery handler is nil")
 	}
-	if c == nil || c.createClient == nil {
-		return errors.New("kafka queue consumer is not initialized")
-	}
 	if !c.running.CompareAndSwap(false, true) {
 		return errors.New("kafka queue consumer is already running")
 	}
@@ -135,9 +132,6 @@ func (c *consumer) consumeClient(
 	client, err := c.createClient(sessionCtx, c.config.Connection, instance, options...)
 	if err != nil {
 		return false, &consumerOperationError{fmt.Errorf("create Kafka consumer %q: %w", instance, err)}
-	}
-	if client == nil {
-		return false, fmt.Errorf("create Kafka consumer %q: manager returned nil", instance)
 	}
 	defer func() {
 		// LeaveGroup 也触发再均衡；先释放 Poll 屏障，并限制断网时的退出等待。

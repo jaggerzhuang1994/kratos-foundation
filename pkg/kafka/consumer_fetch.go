@@ -40,12 +40,6 @@ func processFetches(
 	fetches kgo.Fetches,
 	handler DeliveryHandler,
 ) error {
-	if handler == nil {
-		return errors.New("kafka queue delivery handler is nil")
-	}
-	if committer == nil {
-		return errors.New("kafka record committer is nil")
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

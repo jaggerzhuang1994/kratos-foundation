@@ -363,21 +363,7 @@ func TestConsumerClientOptionsEncodeGroupIdentityAndStartPosition(t *testing.T) 
 	}
 }
 
-func TestConsumerRejectsInvalidRuntimeStateAndConcurrentRun(t *testing.T) {
-	var nilConsumer *consumer
-	if err := nilConsumer.Consume(context.Background(), func(context.Context, Delivery) error { return nil }); err == nil {
-		t.Fatal("nil consumer started")
-	}
-	consumerValue := newConsumer(ConsumerConfig{Concurrency: 1}, nil, func(context.Context, string, string, ...kgo.Opt) (consumerClient, error) {
-		return nil, nil
-	})
-	if err := consumerValue.Consume(context.Background(), nil); err == nil {
-		t.Fatal("consumer accepted nil handler")
-	}
-	if err := consumerValue.Consume(context.Background(), func(context.Context, Delivery) error { return nil }); err == nil || !strings.Contains(err.Error(), "returned nil") {
-		t.Fatalf("nil client error = %v", err)
-	}
-
+func TestConsumerRejectsNilHandlerAndConcurrentRun(t *testing.T) {
 	factory := newConsumerLifecycleFactory(1, "", nil)
 	running := newConsumer(ConsumerConfig{
 		Connection:     "main",
@@ -388,6 +374,9 @@ func TestConsumerRejectsInvalidRuntimeStateAndConcurrentRun(t *testing.T) {
 		StartPosition:  StartEarliest,
 		MaxPollRecords: 1,
 	}, nil, factory.create)
+	if err := running.Consume(context.Background(), nil); err == nil {
+		t.Fatal("consumer accepted nil handler")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

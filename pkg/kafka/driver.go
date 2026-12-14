@@ -77,11 +77,7 @@ func NewConsumer(
 			clientOptions := consumerClientOptions(normalized, instance)
 			clientOptions = append(clientOptions, options...)
 			clientOptions = append(clientOptions, kgo.WithContext(ctx))
-			client, err := manager.NewConsumerClient(connection, clientOptions...)
-			if err != nil || client == nil {
-				return nil, err
-			}
-			return client, nil
+			return manager.NewConsumerClient(connection, clientOptions...)
 		},
 	), nil
 }

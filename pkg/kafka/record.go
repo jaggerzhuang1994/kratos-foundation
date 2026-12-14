@@ -1,7 +1,6 @@
 package kafka
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -34,11 +33,8 @@ func encodeRecord(topic string, message *Message) *kgo.Record {
 	}
 }
 
-// decodeRecord 深度复制 Kafka Record 为 Delivery；nil Record 作为解码错误交给统一 Handler。
+// decodeRecord 深度复制 Kafka Record 为 Delivery。
 func decodeRecord(record *kgo.Record) Delivery {
-	if record == nil {
-		return Delivery{Err: errors.New("decode Kafka record: record is nil")}
-	}
 	messageID := ""
 	headers := make([]Header, 0, len(record.Headers))
 	for _, header := range record.Headers {

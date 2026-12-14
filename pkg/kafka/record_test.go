@@ -31,7 +31,4 @@ func TestDecodeRecordPreservesExplicitIDAndDetachesMutableBytes(t *testing.T) {
 	if string(delivery.Message.Key) != "key" || string(delivery.Message.Body) != "value" || string(delivery.Message.Headers[0].Value) != "trace" {
 		t.Fatalf("decoded message aliases record: %#v", delivery.Message)
 	}
-	if got := decodeRecord(nil); got.Err == nil || got.Message != nil {
-		t.Fatalf("nil record delivery = %#v", got)
-	}
 }

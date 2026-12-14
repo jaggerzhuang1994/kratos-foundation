@@ -246,14 +246,8 @@ func TestClassifyFetchErrorsIgnoresRecoverableEventsAndJoinsFatalErrors(t *testi
 	}
 }
 
-func TestProcessFetchesValidatesBoundariesAndSkipsEmptyCommit(t *testing.T) {
+func TestProcessFetchesSkipsEmptyCommit(t *testing.T) {
 	committer := newRecordingCommitter(nil)
-	if err := processFetches(context.Background(), committer, nil, nil); err == nil {
-		t.Fatal("processFetches accepted nil handler")
-	}
-	if err := processFetches(context.Background(), nil, nil, func(context.Context, Delivery) error { return nil }); err == nil {
-		t.Fatal("processFetches accepted nil committer")
-	}
 	if err := processFetches(context.Background(), committer, testFetches(), func(context.Context, Delivery) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
