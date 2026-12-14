@@ -23,7 +23,8 @@ var (
 
 type bucketDefinition struct {
 	// driver 此 bucket 选用的驱动名。
-	driver string
+	driver  string
+	factory DriverFactory
 	// config 创建此 bucket 所需的配置。
 	config BucketConfig
 }
@@ -38,8 +39,6 @@ type Manager interface {
 type manager struct {
 	// definitions 构造期固定的逻辑 bucket 定义，不随配置热更新。
 	definitions map[string]bucketDefinition
-	// drivers 构造时固定的驱动工厂快照。
-	drivers map[string]DriverFactory
 
 	// mu 保护实例缓存、创建通知和关闭状态。
 	mu sync.Mutex
@@ -89,12 +88,8 @@ func newManagerWithDrivers(
 
 // newManager 校验逻辑 bucket 与驱动映射，不在构造阶段访问远程存储。
 func newManager(component *config_pb.OSS, registered map[string]DriverFactory) (*manager, error) {
-	if component == nil {
-		return nil, errors.New("OSS config is nil")
-	}
 	m := &manager{
 		definitions: make(map[string]bucketDefinition, len(component.GetBuckets())),
-		drivers:     registered,
 		buckets:     make(map[string]Bucket),
 		pending:     make(map[string]chan struct{}),
 	}
@@ -109,7 +104,8 @@ func newManager(component *config_pb.OSS, registered map[string]DriverFactory) (
 		if driverName == "" {
 			return nil, fmt.Errorf("OSS bucket %q driver is empty", name)
 		}
-		if registered[driverName] == nil {
+		factory := registered[driverName]
+		if factory == nil {
 			return nil, fmt.Errorf("OSS bucket %q uses unregistered driver %q", name, driverName)
 		}
 		physicalName := strings.TrimSpace(option.GetBucket())
@@ -123,12 +119,13 @@ func newManager(component *config_pb.OSS, registered map[string]DriverFactory) (
 			}
 		}
 		m.definitions[name] = bucketDefinition{
-			driver: driverName,
+			driver:  driverName,
+			factory: factory,
 			config: BucketConfig{
 				Name:    name,
 				Bucket:  physicalName,
 				Domain:  domain,
-				Options: cloneStrings(option.GetOptions()),
+				Options: maps.Clone(option.GetOptions()),
 			},
 		}
 	}
@@ -137,9 +134,6 @@ func newManager(component *config_pb.OSS, registered map[string]DriverFactory) (
 
 // Bucket 按逻辑名返回已缓存或新创建的 bucket 实例。
 func (m *manager) Bucket(name string) (Bucket, error) {
-	if m == nil {
-		return nil, errors.New("OSS manager is nil")
-	}
 	name = strings.TrimSpace(name)
 	for {
 		m.mu.Lock()
@@ -162,22 +156,17 @@ func (m *manager) Bucket(name string) (Bucket, error) {
 			m.mu.Unlock()
 			return nil, fmt.Errorf("OSS bucket %q: %w", name, ErrBucketUnknown)
 		}
-		factory := m.drivers[definition.driver]
-		if factory == nil {
-			m.mu.Unlock()
-			return nil, fmt.Errorf("OSS bucket %q driver %q is unavailable", name, definition.driver)
-		}
 		done := make(chan struct{})
 		m.pending[name] = done
 		// Add 与 closed 检查在同一临界区，保证 cleanup 开始 Wait 后不再加入创建。
 		m.creating.Add(1)
 		m.mu.Unlock()
-		return m.openBucket(name, definition, factory, done)
+		return m.openBucket(name, definition, done)
 	}
 }
 
 // openBucket 在锁外调用驱动；只有发布缓存及唤醒同名等待者时短暂持锁。
-func (m *manager) openBucket(name string, definition bucketDefinition, factory DriverFactory, done chan struct{}) (bucket Bucket, err error) {
+func (m *manager) openBucket(name string, definition bucketDefinition, done chan struct{}) (bucket Bucket, err error) {
 	defer func() {
 		m.mu.Lock()
 		if err == nil && bucket != nil {
@@ -191,8 +180,8 @@ func (m *manager) openBucket(name string, definition bucketDefinition, factory D
 		m.creating.Done()
 	}()
 	configSnapshot := definition.config
-	configSnapshot.Options = cloneStrings(definition.config.Options)
-	bucket, err = factory(configSnapshot)
+	configSnapshot.Options = maps.Clone(definition.config.Options)
+	bucket, err = definition.factory(configSnapshot)
 	if err != nil {
 		return nil, fmt.Errorf("open OSS bucket %q with driver %q: %w", name, definition.driver, err)
 	}
@@ -204,9 +193,6 @@ func (m *manager) openBucket(name string, definition bucketDefinition, factory D
 
 // BucketNames 返回已配置逻辑 bucket 名的有序快照。
 func (m *manager) BucketNames() []string {
-	if m == nil {
-		return nil
-	}
 	names := make([]string, 0, len(m.definitions))
 	for name := range m.definitions {
 		names = append(names, name)
@@ -217,9 +203,6 @@ func (m *manager) BucketNames() []string {
 
 // close 关闭 Manager 已经创建且实现 io.Closer 的驱动实例。
 func (m *manager) close() error {
-	if m == nil {
-		return nil
-	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -244,16 +227,6 @@ func (m *manager) close() error {
 			result = errors.Join(result, fmt.Errorf("close OSS bucket %q: %w", name, err))
 		}
 	}
-	return result
-}
-
-// cloneStrings 复制字符串 map，防止驱动修改 Manager 持有的配置。
-func cloneStrings(values map[string]string) map[string]string {
-	if values == nil {
-		return nil
-	}
-	result := make(map[string]string, len(values))
-	maps.Copy(result, values)
 	return result
 }
 

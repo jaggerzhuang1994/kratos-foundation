@@ -278,9 +278,6 @@ func formatRange(value foundationoss.ByteRange) (string, error) {
 
 // objectInfoFromHead 将阿里云 HEAD 响应转为通用元信息。
 func objectInfoFromHead(key string, result *aliyunoss.HeadObjectResult) foundationoss.ObjectInfo {
-	if result == nil {
-		return foundationoss.ObjectInfo{Key: key}
-	}
 	return foundationoss.ObjectInfo{
 		Key:                key,
 		Size:               result.ContentLength,
