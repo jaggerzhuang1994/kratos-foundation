@@ -194,7 +194,7 @@ type HttpServerOption struct {
 	ReadHeaderTimeout *durationpb.Duration `protobuf:"bytes,10,opt,name=read_header_timeout,json=readHeaderTimeout,proto3,oneof" json:"read_header_timeout,omitempty"`
 	// keep-alive 连接两次请求之间的最长空闲时间，默认 120s，应大于前置负载均衡的空闲超时。[需重启]
 	IdleTimeout *durationpb.Duration `protobuf:"bytes,11,opt,name=idle_timeout,json=idleTimeout,proto3,oneof" json:"idle_timeout,omitempty"`
-	// 请求体大小上限。超限返回 413 REQUEST_BODY_TOO_LARGE；WebSocket 升级请求与 gRPC 不受影响。[需重启]
+	// HTTP 正文大小上限，含 WebSocket 升级前的正文。超限返回 413 REQUEST_BODY_TOO_LARGE。升级后的消息和 gRPC 使用各自的上限。[需重启]
 	RequestBody *HttpServerOption_RequestBody `protobuf:"bytes,12,opt,name=request_body,json=requestBody,proto3,oneof" json:"request_body,omitempty"`
 }
 

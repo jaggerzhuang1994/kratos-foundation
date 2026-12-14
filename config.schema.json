@@ -1229,7 +1229,7 @@
     },
     ".kratos_foundation_pb.HttpServerOption.request_body": {
       "$ref": "#/definitions/.kratos_foundation_pb.HttpServerOption.RequestBody",
-      "description": "请求体大小上限。超限返回 413 REQUEST_BODY_TOO_LARGE；WebSocket 升级请求与 gRPC 不受影响。[需重启]"
+      "description": "HTTP 正文大小上限，含 WebSocket 升级前的正文。超限返回 413 REQUEST_BODY_TOO_LARGE。升级后的消息和 gRPC 使用各自的上限。[需重启]"
     },
     ".kratos_foundation_pb.Job": {
       "properties": {
