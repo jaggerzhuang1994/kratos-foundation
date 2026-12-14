@@ -24,10 +24,7 @@ type SortKeys []SortKey
 
 // SortKey describes one cursor column and its direction/value encoding.
 type SortKey interface {
-	field() string
-	ascending() bool
-	encode(any) (string, error)
-	decode(string) (any, error)
+	implementation() sortKey
 }
 
 // GetSortKey 从模型提取字段值并用 sep 连接为游标。
@@ -47,26 +44,27 @@ func (keys SortKeys) GetSortKey(model any, sep string) (string, error) {
 		return "", fmt.Errorf("parse cursor model: %w", err)
 	}
 	values := make([]string, 0, len(keys))
-	for _, key := range keys {
-		fieldName := key.field()
+	for _, column := range keys {
+		key := column.implementation()
+		fieldName := key.name
 		if separator := strings.LastIndexByte(fieldName, '.'); separator >= 0 {
 			fieldName = fieldName[separator+1:]
 		}
 		field := modelSchema.LookUpField(fieldName)
 		if field == nil {
-			return "", fmt.Errorf("%w: model field %q not found", ErrInvalidCursor, key.field())
+			return "", fmt.Errorf("%w: model field %q not found", ErrInvalidCursor, key.name)
 		}
 		value, _ := field.ValueOf(context.Background(), modelValue)
 		encoded, encodeErr := key.encode(value)
 		if encodeErr != nil {
-			return "", fmt.Errorf("%w: encode %q: %v", ErrInvalidCursor, key.field(), encodeErr)
+			return "", fmt.Errorf("%w: encode %q: %v", ErrInvalidCursor, key.name, encodeErr)
 		}
 		// 空游标表示首页。复合键有分隔符，可以保留其中的空字符串。
 		if len(keys) == 1 && encoded == "" {
 			return "", fmt.Errorf("%w: single sort value is empty", ErrInvalidCursor)
 		}
 		if strings.Contains(encoded, sep) {
-			return "", fmt.Errorf("%w: value for %q contains separator", ErrInvalidCursor, key.field())
+			return "", fmt.Errorf("%w: value for %q contains separator", ErrInvalidCursor, key.name)
 		}
 		values = append(values, encoded)
 	}
@@ -94,12 +92,13 @@ func ScopeFromSortKey(cursor *string, keys SortKeys, sep string) Scope {
 			}
 			db = db.Where(query, arguments...)
 		}
-		for _, key := range keys {
-			column, err := clauseColumn(key.field())
+		for _, item := range keys {
+			key := item.implementation()
+			column, err := clauseColumn(key.name)
 			if err != nil {
 				return addError(db, err)
 			}
-			db = db.Order(clause.OrderByColumn{Column: column, Desc: !key.ascending()})
+			db = db.Order(clause.OrderByColumn{Column: column, Desc: !key.direction})
 		}
 		return db
 	}
@@ -107,17 +106,17 @@ func ScopeFromSortKey(cursor *string, keys SortKeys, sep string) Scope {
 
 // cursorQuery 递归构造复合排序键的字典序查询。
 func cursorQuery(db *gorm.DB, keys SortKeys, values []string) (string, []any, error) {
-	key := keys[0]
+	key := keys[0].implementation()
 	value, err := key.decode(values[0])
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: decode %q: %v", ErrInvalidCursor, key.field(), err)
+		return "", nil, fmt.Errorf("%w: decode %q: %v", ErrInvalidCursor, key.name, err)
 	}
-	quoted, err := QuoteIdentifier(db, key.field())
+	quoted, err := QuoteIdentifier(db, key.name)
 	if err != nil {
 		return "", nil, err
 	}
 	operator := ">"
-	if !key.ascending() {
+	if !key.direction {
 		operator = "<"
 	}
 	if len(keys) == 1 {
@@ -142,7 +141,7 @@ func validateSortKeys(keys SortKeys, sep string) error {
 		return fmt.Errorf("%w: separator is empty", ErrInvalidCursor)
 	}
 	for _, key := range keys {
-		if key == nil || key.field() == "" {
+		if key == nil || key.implementation().name == "" {
 			return fmt.Errorf("%w: sort key is nil or empty", ErrInvalidCursor)
 		}
 	}

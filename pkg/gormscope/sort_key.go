@@ -27,11 +27,7 @@ const (
 	stringKind
 )
 
-// field 返回排序字段名。
-func (key sortKey) field() string { return key.name }
-
-// ascending 返回排序方向是否为升序。
-func (key sortKey) ascending() bool { return key.direction }
+func (key sortKey) implementation() sortKey { return key }
 
 // encode 按排序键类型编码模型值。
 func (key sortKey) encode(value any) (string, error) {
@@ -127,12 +123,16 @@ type TimeNanoAscSortKey string
 // TimeNanoDescSortKey 按时间降序，用 Unix 纳秒保留列的小数秒精度。
 type TimeNanoDescSortKey string
 
+// NumberAscSortKey 按数值升序排列。
 type NumberAscSortKey string
 
+// NumberDescSortKey 按数值降序排列。
 type NumberDescSortKey string
 
+// StringAscSortKey 按字符串升序排列。
 type StringAscSortKey string
 
+// StringDescSortKey 按字符串降序排列。
 type StringDescSortKey string
 
 // implementation 返回升序时间键的统一实现。
@@ -167,124 +167,4 @@ func (key StringAscSortKey) implementation() sortKey {
 // implementation 返回降序字符串键的统一实现。
 func (key StringDescSortKey) implementation() sortKey {
 	return sortKey{string(key), false, stringKind}
-}
-
-// field 返回升序时间字段名。
-func (key TimeAscSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示时间键按升序排列。
-func (key TimeAscSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码升序时间游标值。
-func (key TimeAscSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码升序时间游标值。
-func (key TimeAscSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-// field 返回降序时间字段名。
-func (key TimeDescSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示时间键按降序排列。
-func (key TimeDescSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码降序时间游标值。
-func (key TimeDescSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码降序时间游标值。
-func (key TimeDescSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-func (key TimeNanoAscSortKey) field() string { return key.implementation().field() }
-
-func (key TimeNanoAscSortKey) ascending() bool { return key.implementation().ascending() }
-
-func (key TimeNanoAscSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-func (key TimeNanoAscSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-func (key TimeNanoDescSortKey) field() string { return key.implementation().field() }
-
-func (key TimeNanoDescSortKey) ascending() bool { return key.implementation().ascending() }
-
-func (key TimeNanoDescSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-func (key TimeNanoDescSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-// field 返回升序数值字段名。
-func (key NumberAscSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示数值键按升序排列。
-func (key NumberAscSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码升序数值游标值。
-func (key NumberAscSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码升序数值游标值。
-func (key NumberAscSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-// field 返回降序数值字段名。
-func (key NumberDescSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示数值键按降序排列。
-func (key NumberDescSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码降序数值游标值。
-func (key NumberDescSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码降序数值游标值。
-func (key NumberDescSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-// field 返回升序字符串字段名。
-func (key StringAscSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示字符串键按升序排列。
-func (key StringAscSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码升序字符串游标值。
-func (key StringAscSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码升序字符串游标值。
-func (key StringAscSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
-}
-
-// field 返回降序字符串字段名。
-func (key StringDescSortKey) field() string { return key.implementation().field() }
-
-// ascending 表示字符串键按降序排列。
-func (key StringDescSortKey) ascending() bool { return key.implementation().ascending() }
-
-// encode 编码降序字符串游标值。
-func (key StringDescSortKey) encode(value any) (string, error) {
-	return key.implementation().encode(value)
-}
-
-// decode 解码降序字符串游标值。
-func (key StringDescSortKey) decode(value string) (any, error) {
-	return key.implementation().decode(value)
 }

@@ -112,17 +112,18 @@ func TestEverySortKeyDirectionImplementsFieldEncodingAndDecoding(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := test.key.field(); got == "" {
+			key := test.key.implementation()
+			if got := key.name; got == "" {
 				t.Fatal("field is empty")
 			}
-			if got := test.key.ascending(); got != test.ascending {
+			if got := key.direction; got != test.ascending {
 				t.Fatalf("ascending = %t, want %t", got, test.ascending)
 			}
-			encoded, err := test.key.encode(test.value)
+			encoded, err := key.encode(test.value)
 			if err != nil || encoded != test.wantEncoded {
 				t.Fatalf("encode() = (%q, %v), want %q", encoded, err, test.wantEncoded)
 			}
-			decoded, err := test.key.decode(encoded)
+			decoded, err := key.decode(encoded)
 			if err != nil {
 				t.Fatal(err)
 			}
