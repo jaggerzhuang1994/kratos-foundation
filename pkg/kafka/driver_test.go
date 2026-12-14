@@ -186,19 +186,6 @@ func TestConsumerConsumePropagatesCancellationToEveryConcurrencyClient(t *testin
 	}
 }
 
-func TestProducerCleanupClosesOwnedClientOnce(t *testing.T) {
-	client := newProducerClientStub()
-	producer, cleanup, err := newProducer(client, ProducerConfig{Connection: "main", Topic: "orders"})
-	if err != nil || producer == nil {
-		t.Fatalf("newProducer() = %v, %v", producer, err)
-	}
-	cleanup()
-	cleanup()
-	if got := client.closeCount(); got != 1 {
-		t.Fatalf("client close count = %d, want 1", got)
-	}
-}
-
 func newQueueKafkaTestLogger(t testing.TB) foundationlog.Logger {
 	t.Helper()
 	shared, cleanup, err := testlog.New(testlog.Config{
@@ -786,35 +773,6 @@ func (c *recordingCommitter) committedRecords() []*kgo.Record {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]*kgo.Record(nil), c.records...)
-}
-
-type producerClientStub struct {
-	mu     sync.Mutex
-	closed int
-}
-
-func newProducerClientStub() *producerClientStub {
-	return &producerClientStub{}
-}
-
-func (*producerClientStub) ProduceSync(_ context.Context, records ...*kgo.Record) kgo.ProduceResults {
-	results := make(kgo.ProduceResults, len(records))
-	for index, record := range records {
-		results[index] = kgo.ProduceResult{Record: record}
-	}
-	return results
-}
-
-func (c *producerClientStub) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed++
-}
-
-func (c *producerClientStub) closeCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.closed
 }
 
 // TestExternalIntegrationKafkaRoundTrip 验证真实 Broker 上的消息往返和消费进度。

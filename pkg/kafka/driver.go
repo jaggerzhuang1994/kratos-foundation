@@ -50,17 +50,7 @@ func NewProducer(
 	if err != nil {
 		return nil, nil, fmt.Errorf("create Kafka producer client: %w", err)
 	}
-	if client == nil {
-		return nil, nil, fmt.Errorf(
-			"create Kafka producer client %q: manager returned nil",
-			normalized.Connection,
-		)
-	}
-	producer, cleanup, err := newProducer(client, normalized)
-	if err != nil {
-		client.Close()
-		return nil, nil, err
-	}
+	producer, cleanup := newProducer(client, normalized.Topic)
 	return producer, cleanup, nil
 }
 

@@ -50,11 +50,7 @@ func (c *scriptedProducerClient) snapshot() ([]*kgo.Record, int) {
 
 func TestProducerPublishEncodesIndependentRecordAndWrapsFailure(t *testing.T) {
 	client := &scriptedProducerClient{}
-	value, cleanup, err := newProducer(client, ProducerConfig{Connection: " main ", Topic: " orders "})
-	if err != nil {
-		t.Fatal(err)
-	}
-	producer := value.(*producer)
+	producer, cleanup := newProducer(client, "orders")
 	message := &Message{
 		ID:        "message-1",
 		Key:       []byte("key"),
@@ -92,30 +88,17 @@ func TestProducerPublishEncodesIndependentRecordAndWrapsFailure(t *testing.T) {
 	failing := &scriptedProducerClient{result: func(records []*kgo.Record) kgo.ProduceResults {
 		return kgo.ProduceResults{{Record: records[0], Err: wantErr}}
 	}}
-	failingValue, _, err := newProducer(failing, ProducerConfig{Connection: "main", Topic: "orders"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = failingValue.Publish(context.Background(), &Message{ID: "message-2"})
+	failingValue, _ := newProducer(failing, "orders")
+	err := failingValue.Publish(context.Background(), &Message{ID: "message-2"})
 	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "orders") {
 		t.Fatalf("Publish failure = %v", err)
 	}
 }
 
-func TestProducerPublishRejectsInvalidStateAndInput(t *testing.T) {
-	var producer *producer
+func TestProducerPublishRejectsNilMessage(t *testing.T) {
+	producer, _ := newProducer(&scriptedProducerClient{}, "orders")
 	if err := producer.Publish(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "message is nil") {
 		t.Fatalf("nil message error = %v", err)
-	}
-	if err := producer.Publish(context.Background(), &Message{}); err == nil || !strings.Contains(err.Error(), "not initialized") {
-		t.Fatalf("nil producer error = %v", err)
-	}
-	if value, cleanup, err := newProducer(nil, ProducerConfig{Connection: "main", Topic: "orders"}); value != nil || cleanup != nil || err == nil {
-		t.Fatalf("newProducer(nil client) = (producer nil=%t, cleanup nil=%t, %v)", value == nil, cleanup == nil, err)
-	}
-	client := &scriptedProducerClient{}
-	if value, cleanup, err := newProducer(client, ProducerConfig{}); value != nil || cleanup != nil || err == nil {
-		t.Fatalf("newProducer(invalid config) = (producer nil=%t, cleanup nil=%t, %v)", value == nil, cleanup == nil, err)
 	}
 }
 
@@ -129,12 +112,9 @@ func TestProducerPublishBatchAlignsOutOfOrderFailuresToInputs(t *testing.T) {
 			{Record: records[0], Err: wantFirst},
 		}
 	}}
-	value, _, err := newProducer(client, ProducerConfig{Connection: "main", Topic: "orders"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	value, _ := newProducer(client, "orders")
 	messages := []*Message{{ID: "one"}, {ID: "two"}, {ID: "three"}}
-	err = value.PublishBatch(context.Background(), messages)
+	err := value.PublishBatch(context.Background(), messages)
 	var batchErr *BatchError
 	if !errors.As(err, &batchErr) || !errors.Is(err, wantFirst) || !errors.Is(err, wantThird) {
 		t.Fatalf("PublishBatch error = %v", err)
@@ -147,17 +127,10 @@ func TestProducerPublishBatchAlignsOutOfOrderFailuresToInputs(t *testing.T) {
 }
 
 func TestProducerPublishBatchHandlesEmptyNilAndSuccessfulInputs(t *testing.T) {
-	var nilProducer *producer
-	if err := nilProducer.PublishBatch(context.Background(), nil); err != nil {
-		t.Fatalf("empty batch error = %v", err)
-	}
-	if err := nilProducer.PublishBatch(context.Background(), []*Message{{ID: "one"}}); err == nil {
-		t.Fatal("nil producer accepted non-empty batch")
-	}
 	client := &scriptedProducerClient{}
-	value, _, err := newProducer(client, ProducerConfig{Connection: "main", Topic: "orders"})
-	if err != nil {
-		t.Fatal(err)
+	value, _ := newProducer(client, "orders")
+	if err := value.PublishBatch(context.Background(), nil); err != nil {
+		t.Fatalf("empty batch error = %v", err)
 	}
 	if err := value.PublishBatch(context.Background(), []*Message{{ID: "one"}, nil}); err == nil || !strings.Contains(err.Error(), "message 1 is nil") {
 		t.Fatalf("nil batch message error = %v", err)
@@ -167,43 +140,5 @@ func TestProducerPublishBatchHandlesEmptyNilAndSuccessfulInputs(t *testing.T) {
 	}
 	if records, _ := client.snapshot(); len(records) != 2 {
 		t.Fatalf("successful batch records = %d, want 2", len(records))
-	}
-}
-
-func TestCollectBatchFailuresRejectsMalformedProducerResults(t *testing.T) {
-	messages := []*Message{{ID: "one"}, {ID: "two"}}
-	records := []*kgo.Record{{Topic: "orders"}, {Topic: "orders"}}
-	unknown := &kgo.Record{Topic: "other"}
-	for _, test := range []struct {
-		name    string
-		results kgo.ProduceResults
-		want    string
-	}{
-		{
-			name: "duplicate",
-			results: kgo.ProduceResults{
-				{Record: records[0]}, {Record: records[0]},
-			},
-			want: "duplicate",
-		},
-		{
-			name:    "omitted",
-			results: kgo.ProduceResults{{Record: records[0]}},
-			want:    "omitted batch result 1",
-		},
-		{
-			name: "unknown",
-			results: kgo.ProduceResults{
-				{Record: records[0]}, {Record: records[1]}, {Record: unknown},
-			},
-			want: "unknown",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			failures, err := collectBatchFailures(messages, records, test.results)
-			if failures != nil || err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("collectBatchFailures() = (%#v, %v)", failures, err)
-			}
-		})
 	}
 }

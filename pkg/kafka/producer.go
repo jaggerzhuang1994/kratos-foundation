@@ -16,29 +16,18 @@ type producerClient interface {
 }
 
 // newProducer 将已创建的 Client 交给单个 Producer，并返回仅关闭一次的 cleanup。
-func newProducer(
-	client producerClient,
-	config ProducerConfig,
-) (Producer, func(), error) {
-	if client == nil {
-		return nil, nil, errors.New("kafka queue producer client is nil")
-	}
-	normalized, err := normalizeProducerConfig(config)
-	if err != nil {
-		return nil, nil, err
-	}
+func newProducer(client producerClient, topic string) (*producer, func()) {
 	var closeOnce sync.Once
 	cleanup := func() {
 		closeOnce.Do(client.Close)
 	}
-	return &producer{client: client, config: normalized}, cleanup, nil
+	return &producer{client: client, topic: topic}, cleanup
 }
 
 type producer struct {
 	// client 独占的 Kafka 生产客户端，由构造返回的 cleanup 关闭。
 	client producerClient
-	// config 当前生产者的连接与 Topic 配置。
-	config ProducerConfig
+	topic  string
 }
 
 var _ Producer = (*producer)(nil)
@@ -48,11 +37,8 @@ func (p *producer) Publish(ctx context.Context, message *Message) error {
 	if message == nil {
 		return errors.New("kafka queue message is nil")
 	}
-	if p == nil || p.client == nil {
-		return errors.New("kafka queue producer is not initialized")
-	}
-	if err := p.client.ProduceSync(ctx, encodeRecord(p.config.Topic, message)).FirstErr(); err != nil {
-		return fmt.Errorf("produce Kafka record to %q: %w", p.config.Topic, err)
+	if err := p.client.ProduceSync(ctx, encodeRecord(p.topic, message)).FirstErr(); err != nil {
+		return fmt.Errorf("produce Kafka record to %q: %w", p.topic, err)
 	}
 	return nil
 }
@@ -62,9 +48,6 @@ func (p *producer) PublishBatch(ctx context.Context, messages []*Message) error 
 	if len(messages) == 0 {
 		return nil
 	}
-	if p == nil || p.client == nil {
-		return errors.New("kafka queue producer is not initialized")
-	}
 	for index, message := range messages {
 		if message == nil {
 			return fmt.Errorf("kafka queue message %d is nil", index)
@@ -72,13 +55,10 @@ func (p *producer) PublishBatch(ctx context.Context, messages []*Message) error 
 	}
 	records := make([]*kgo.Record, len(messages))
 	for index, message := range messages {
-		records[index] = encodeRecord(p.config.Topic, message)
+		records[index] = encodeRecord(p.topic, message)
 	}
 	results := p.client.ProduceSync(ctx, records...)
-	failures, err := collectBatchFailures(messages, records, results)
-	if err != nil {
-		return err
-	}
+	failures := collectBatchFailures(messages, records, results)
 	if len(failures) > 0 {
 		return &BatchError{Failures: failures}
 	}
@@ -90,21 +70,17 @@ func collectBatchFailures(
 	messages []*Message,
 	records []*kgo.Record,
 	results kgo.ProduceResults,
-) ([]BatchFailure, error) {
-	resultErrors := make(map[*kgo.Record]error, len(results))
+) []BatchFailure {
+	// ProduceSync 等待每条记录完成，结果顺序可能与输入顺序不同。
+	resultErrors := make(map[*kgo.Record]error)
 	for _, result := range results {
-		if _, exists := resultErrors[result.Record]; exists {
-			return nil, errors.New("kafka producer returned a duplicate batch result")
+		if result.Err != nil {
+			resultErrors[result.Record] = result.Err
 		}
-		resultErrors[result.Record] = result.Err
 	}
-	failures := make([]BatchFailure, 0)
+	var failures []BatchFailure
 	for index, record := range records {
-		resultErr, exists := resultErrors[record]
-		if !exists {
-			return nil, fmt.Errorf("kafka producer omitted batch result %d", index)
-		}
-		if resultErr != nil {
+		if resultErr := resultErrors[record]; resultErr != nil {
 			failures = append(failures, BatchFailure{
 				Index:     index,
 				MessageID: messages[index].ID,
@@ -112,8 +88,5 @@ func collectBatchFailures(
 			})
 		}
 	}
-	if len(resultErrors) != len(records) {
-		return nil, errors.New("kafka producer returned an unknown batch result")
-	}
-	return failures, nil
+	return failures
 }
