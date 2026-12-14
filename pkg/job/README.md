@@ -106,9 +106,9 @@ flowchart TD
 
 ### 停机排空
 
-Stop（或 App 停机）后 Cron 进入排空：调度器不再触发，即使到点也不执行新一轮；Delay 策略中尚未开始的等待调用直接放弃（`job_wait_duration_seconds{result="canceled"}`），停机瞬间才到达准入的触发计入 `job_triggers_skipped_total{reason="stopping"}`。已经准入的调用不取消 Context，继续执行到结束。Stop 的 Context 有截止时间时，排空最多进行到截止前 `min(1s, 剩余预算/2)`；仍未结束的调用记录 `WARN event=job.cron.drain_aborted` 后被取消，余下时间留给任务响应取消和释放集群锁。Stop 的 Context 没有截止时间时一直等待。父 Context 取消仍立即取消所有任务。
+调用 `Stop` 时，Once 和 Daemon 立即取消。Cron 拒绝新触发（`reason="stopping"`），放弃 Delay 队列中的等待（`job_wait_duration_seconds{result="canceled"}`），让已经开始的任务继续执行。直接取消运行时的父 Context 会立即取消所有任务。
 
-Once 和 Daemon 不排空，停机时立即取消 Context。由 App 管理时排空预算即 `app.stop_timeout`，需大于最长 Cron 执行时间。
+没有截止时间时，`Stop` 一直等待。有截止时间时，Cron 预留 `min(1s, 剩余预算/2)` 用于收尾。进入预留期仍未结束时，记录 `WARN job.cron.drain_aborted` 并取消在途任务。使用集群锁时，任务退出会停止续租，锁按 TTL 自然过期。应用的[停机预算](../app/README.md#停机排空与取消边界)应覆盖最长执行时间和收尾时间。
 
 ## Delay 容量
 
@@ -149,7 +149,7 @@ flowchart TD
  R & M & J & S --> Z
 ```
 
-通过 `bootstrap.NewJobBootstrap` 登记的 Job Runtime 会先等待 `app.Spec` 发出 Ready 信号，即 Kratos 已进入 AfterStart 且 Foundation 的 AfterStart hook 全部完成后，才调用 `Manager.Start`。该信号不等待阻塞型 Runtime.Start 返回；内置业务 HTTP/gRPC 会在端点解析阶段提前建立监听，自定义 Runtime 若有必须先于 Job 完成的初始化，应放入启动 hook 或 readiness check。等待期间收到 App 的停止请求或调用方 Context 取消时，不启动任务并返回取消错误；因此 Ready 前显式停止或启动后钩子失败也能解除等待。App 的共享停止信号由现有 stopOnce 关闭，Ready 已发布后仍优先拒绝已开始的停机。直接使用 `Manager` 不带这个应用级门闩，调用方自行决定何时调用 Start。
+通过 `bootstrap.NewJobBootstrap` 登记的 Job 等待 [App 就绪](../app/README.md#就绪状态与退出期限) 后才启动。等待期间收到停止请求或 Context 取消时，直接返回取消错误。直接使用 `Manager` 时由调用方决定启动时机。
 
 `NewManager` 在全部任务和配置名称校验成功后，按声明顺序逐条记录 `INFO event=job.registered`，包含任务名、kind、schedule、`registration.caller` 与 enabled；Once/Daemon 的 schedule 分别为 `once`/`daemon`。这些字段是构造时解析的快照，禁用任务也会记录。`Spec.RegisterCron/RegisterOnce/RegisterDaemon` 只收集声明，不在调用当下打印；构造失败不输出成功登记日志，Start 不重复输出。构造后、Start 前的配置变化仍可能改变实际启动规则；Start 重读配置或建立订阅失败直接返回错误。有效规则变化记录 `job.config.applied`，运行期订阅回调收到无效更新时记录 `job.config.rejected` 并保留旧规则。
 

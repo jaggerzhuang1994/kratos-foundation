@@ -130,9 +130,9 @@ flowchart TD
 | HTTP 与管理 HTTP | `server.stop_delay` 后关闭监听和空闲连接，`Shutdown` 等待活跃请求返回；App 不提前取消请求的基础 Context | 预算耗尽调用 `Close`，连接被关闭；忽略 Context 的 Handler 仍可能运行 |
 | gRPC | 同样等待 stop_delay，然后 `GracefulStop` 停止接收新 RPC 并等待在途调用 | 预算耗尽调用底层 `Stop`，取消 RPC；不保证业务计算成功完成 |
 | WebSocket | HTTP Shutdown 之前拒绝新连接，取消现有连接 Context、关闭 socket，等待读循环、在途回调及 OnClose | 超时直接关闭 socket 并返回错误；不能强制结束不响应取消的业务回调 |
-| Queue Worker | 停止领取并取消 Handler Context，等待领取循环与 Handler 返回 | 不保证处理成功；停止中未确认任务靠租约恢复，业务可能重投，必须幂等 |
+| [Queue Worker](../queue/README.md#worker-停机排空) | 停止领取，等待在途任务执行和写回 | 为释放任务预留 `StorageTimeout`，中止后仍可能重投 |
 | Kafka ConsumerRuntime | 取消消费 Context，等待消费循环退出；内置消费者在关闭 SDK 前退出消费组 | 停止时取消的处理不提交位点、不发送死信；后续可能重投；自定义 Consumer 须遵守相同退出契约 |
-| Job Once/Cron/Daemon | Stop 或父 Context 取消会触发任务的 `ctx.Done()`，停止调度并等待已启动任务退出 | 任务须响应取消；Once 取消后的真实失败仍通过 ErrorHandler 上报，Job 没有持久化恢复保证 |
+| [Job](../job/README.md#停机排空) | Cron 停止调度并排空。Once 和 Daemon 立即取消 | 排空超时会取消 Cron，任务须响应取消 |
 
 `app.stop_timeout` 默认 30s，在首次停止时冻结；每个 Runtime.Stop 从调用时起分别获得该预算。`server.stop_delay` 默认 0s，会占用服务器的这份预算；WebSocket 与 HTTP 也共享同一个服务器预算。BeforeStop、Registrar 注销、AfterStop 和 Wire cleanup 有各自的执行边界，不受这一个数值统一限制。当前固定版本 Kratos 在 HTTP/gRPC 强制关闭成功后也可能返回 nil；`Run()` 返回 nil 不能证明请求已全部完成，应结合 force stop 的 WARN 日志判断。尤其是自定义 Runtime/Handler 忽略 Context 时，Stop 可超时返回，但 Start 仍可能阻塞，`Run()` 也可能持续等待；Go 不会强杀这些 goroutine。部署的进程终止宽限期须覆盖注销、流量传播、任务退出和资源释放。
 
@@ -150,8 +150,10 @@ flowchart TD
     H -- 否 --> I[WARN: force stop / 关闭连接]
     H -- 是 --> J[服务器 Stop 完成]
     I --> J
-    E --> K[Worker 消费者 Job 取消 ctx 并停止接收或调度]
-    K --> L{业务执行响应取消?}
+    E --> K[Queue 和 Cron 停止接收新任务并排空]
+    E --> K1[Kafka 消费者和 Once、Daemon 立即取消]
+    K --> L{执行和收尾是否完成?}
+    K1 --> L
     L -- 是 --> M[等待执行退出与错误处理完成]
     L -- 否且预算耗尽 --> N[Stop 返回超时 Start 可能继续阻塞]
     M --> O{全部 Start 和 Stop 已返回?}
