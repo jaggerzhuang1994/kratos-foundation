@@ -428,6 +428,10 @@ func TestHTTPServerConnectionTimeouts(t *testing.T) {
 
 // pkg/server 导入了 net/http/pprof（会在 DefaultServeMux 注册剖析端点）；业务端口仍回退 DefaultServeMux，但不暴露 /debug/pprof。
 func TestHTTPServerDoesNotExposeDefaultMuxPprof(t *testing.T) {
+	original := http.DefaultServeMux
+	http.DefaultServeMux = http.NewServeMux()
+	t.Cleanup(func() { http.DefaultServeMux = original })
+	http.DefaultServeMux.Handle("/", original)
 	http.DefaultServeMux.HandleFunc("/foundation-test-default-mux", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	spec := NewSpec()
 	spec.HTTP()
