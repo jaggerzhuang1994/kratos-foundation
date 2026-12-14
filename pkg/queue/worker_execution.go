@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/backoff"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
@@ -184,7 +185,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		operation = "release"
 		delay := w.retry.MinBackoff
 		for attempt := 1; attempt < reservation.Attempts; attempt++ {
-			delay = nextBackoff(delay, w.retry.MaxBackoff)
+			delay = backoff.Next(delay, w.retry.MaxBackoff)
 		}
 		retryAt := executionError.At.Add(delay)
 		if w.recorder != nil {

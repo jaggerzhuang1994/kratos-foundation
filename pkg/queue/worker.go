@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/backoff"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/lifecycle"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
@@ -325,7 +326,7 @@ var errInvalidReservation = errors.New("queue store returned an invalid reservat
 // run 用 ctx 控制领取与等待，用 execCtx 执行已领取的任务；ctx 取消后不再领取，但当前任务继续执行完。
 func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 	failures := 0
-	var backoff time.Duration
+	var retryDelay time.Duration
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -361,29 +362,29 @@ func (w *Worker[T]) run(ctx, execCtx context.Context) error {
 		}
 		if err != nil {
 			failures++
-			if backoff == 0 {
-				backoff = storageRetryMinBackoff
+			if retryDelay == 0 {
+				retryDelay = storageRetryMinBackoff
 			} else {
-				backoff = nextBackoff(backoff, storageRetryMaxBackoff)
+				retryDelay = backoff.Next(retryDelay, storageRetryMaxBackoff)
 			}
 			w.telemetry.RecordRuntimeFailure(ctx, w.config.Queue, w.config.Name)
 			logger, storageErr := w.storageFailureLogger(ctx, err)
 			logger.Warnw(
 				"event", "queue.storage.retrying", "msg", "queue storage failed; retrying",
 				"queue", w.config.Queue, "worker", w.config.Name,
-				"failures", failures, "retry_after", backoff, "error", storageErr,
+				"failures", failures, "retry_after", retryDelay, "error", storageErr,
 			)
-			if waitBackoff(ctx, backoff) != nil {
+			if backoff.Wait(ctx, retryDelay) != nil {
 				return nil
 			}
 			continue
 		}
 		if failures > 0 {
 			w.log.WithContext(ctx).Infow("event", "queue.storage.recovered", "msg", "queue storage recovered", "queue", w.config.Queue, "worker", w.config.Name, "failures", failures)
-			failures, backoff = 0, 0
+			failures, retryDelay = 0, 0
 		}
 		if reservation == nil {
-			if waitBackoff(ctx, w.config.PollInterval) != nil {
+			if backoff.Wait(ctx, w.config.PollInterval) != nil {
 				return nil
 			}
 		}

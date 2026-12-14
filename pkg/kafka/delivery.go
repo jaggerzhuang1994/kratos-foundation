@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/backoff"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -113,10 +114,10 @@ func (r *ConsumerRuntime) processDelivery(
 
 		r.telemetry.RecordRetry(ctx, span, r.config.Destination, r.config.Name, attempt)
 		r.logRetry(ctx, message, attempt)
-		if err := waitBackoff(ctx, delay); err != nil {
+		if err := backoff.Wait(ctx, delay); err != nil {
 			return "canceled", err
 		}
-		delay = nextBackoff(delay, r.retry.MaxBackoff)
+		delay = backoff.Next(delay, r.retry.MaxBackoff)
 	}
 	return "success", nil
 }

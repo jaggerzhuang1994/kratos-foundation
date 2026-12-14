@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -66,35 +65,6 @@ func resolveRetryPolicy(value *RetryPolicy) (retryPolicy, error) {
 		return retryPolicy{}, fmt.Errorf("retry max backoff cannot be less than min backoff")
 	}
 	return policy, nil
-}
-
-// waitBackoff 等待可取消的重试间隔，避免关停被 sleep 阻塞。
-func waitBackoff(ctx context.Context, delay time.Duration) error {
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// nextBackoff 计算不溢出且不超过上限的倍增退避时间。
-func nextBackoff(current, maximum time.Duration) time.Duration {
-	if current <= 0 || maximum <= 0 {
-		return 0
-	}
-	if current >= maximum {
-		return maximum
-	}
-	if current > maximum/2 {
-		return maximum
-	}
-	return min(current*2, maximum)
 }
 
 type permanentError struct {
