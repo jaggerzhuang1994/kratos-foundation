@@ -80,9 +80,6 @@ func (l *locker) Lock(
 	key string,
 	ttl time.Duration,
 ) (foundationlock.Lease, error) {
-	if err := l.validate(); err != nil {
-		return nil, err
-	}
 	if err := validateRequest(ctx, key, ttl); err != nil {
 		return nil, err
 	}
@@ -125,9 +122,6 @@ func (l *locker) TryLock(
 	key string,
 	ttl time.Duration,
 ) (foundationlock.Lease, error) {
-	if err := l.validate(); err != nil {
-		return nil, err
-	}
 	if err := validateRequest(ctx, key, ttl); err != nil {
 		return nil, err
 	}
@@ -147,21 +141,7 @@ func (l *locker) tryLock(
 	if err != nil {
 		return nil, fmt.Errorf("obtain redis lock: %w", err)
 	}
-	if held == nil {
-		return nil, errors.New("redis lock client returned a nil lease")
-	}
 	return &lease{key: key, held: held}, nil
-}
-
-// validate 校验 Locker 是否完成初始化。
-func (l *locker) validate() error {
-	if l == nil || l.client == nil {
-		return errors.New("redis locker is nil")
-	}
-	if l.retryInterval <= 0 {
-		return errInvalidRetryInterval
-	}
-	return nil
 }
 
 type lease struct {
@@ -173,17 +153,11 @@ type lease struct {
 
 // Key 返回调用方传入的逻辑键，不暴露 Redis 存储前缀。
 func (l *lease) Key() string {
-	if l == nil {
-		return ""
-	}
 	return l.key
 }
 
 // TTL 返回剩余租约时长；已过期或所有者变化统一返回 ErrNotHeld。
 func (l *lease) TTL(ctx context.Context) (time.Duration, error) {
-	if l == nil || l.held == nil {
-		return 0, foundationlock.ErrNotHeld
-	}
 	ttl, err := l.held.TTL(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read redis lock TTL: %w", err)
@@ -196,9 +170,6 @@ func (l *lease) TTL(ctx context.Context) (time.Duration, error) {
 
 // Refresh 仅在所有者仍匹配时延长租约。
 func (l *lease) Refresh(ctx context.Context, ttl time.Duration) error {
-	if l == nil || l.held == nil {
-		return foundationlock.ErrNotHeld
-	}
 	if err := validateTTL(ttl); err != nil {
 		return err
 	}
@@ -215,9 +186,6 @@ func (l *lease) Refresh(ctx context.Context, ttl time.Duration) error {
 
 // Unlock 仅释放仍属于当前租约令牌的锁。
 func (l *lease) Unlock(ctx context.Context) error {
-	if l == nil || l.held == nil {
-		return foundationlock.ErrNotHeld
-	}
 	err := l.held.Release(ctx)
 	if errors.Is(err, redislock.ErrNotObtained) ||
 		errors.Is(err, redislock.ErrLockNotHeld) {

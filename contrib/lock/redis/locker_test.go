@@ -80,26 +80,6 @@ func TestValidateRequestRejectsBoundaryFailures(t *testing.T) {
 	}
 }
 
-func TestNilLockerAndLeaseReturnContractErrors(t *testing.T) {
-	var locker *locker
-	if _, err := locker.TryLock(context.Background(), "key", time.Millisecond); err == nil {
-		t.Fatal("nil locker TryLock error = nil")
-	}
-	var lease *lease
-	if lease.Key() != "" {
-		t.Fatal("nil lease key is not empty")
-	}
-	if _, err := lease.TTL(context.Background()); !errors.Is(err, foundationlock.ErrNotHeld) {
-		t.Fatalf("TTL error = %v", err)
-	}
-	if err := lease.Refresh(context.Background(), time.Millisecond); !errors.Is(err, foundationlock.ErrNotHeld) {
-		t.Fatalf("Refresh error = %v", err)
-	}
-	if err := lease.Unlock(context.Background()); !errors.Is(err, foundationlock.ErrNotHeld) {
-		t.Fatalf("Unlock error = %v", err)
-	}
-}
-
 type lockScriptOperation string
 
 const (
