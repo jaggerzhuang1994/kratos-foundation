@@ -45,7 +45,11 @@ CONFIG_PROTO := proto/config.proto
 PROTO_FILES := $(shell find proto -name '*.proto' | sort)
 
 # 根模块与 cmd/ 下的插件模块分别执行 lint/test/vet。
-GO_MODULE_DIRS := $(sort $(patsubst %/,%,$(dir $(shell git ls-files --cached --others --exclude-standard -- 'go.mod' '**/go.mod'))))
+# 源码归档不包含 .git。根模块始终参与检查，插件模块按仓库目录约定发现。
+ifeq ($(wildcard go.mod),)
+$(error missing root go.mod)
+endif
+GO_MODULE_DIRS := . $(patsubst %/go.mod,%,$(wildcard cmd/*/go.mod))
 
 .PHONY: help
 help: ## 列出常用命令
