@@ -243,7 +243,7 @@ func TestHTTPAndWebSocketRoutesFollowSpecRegistrationOrder(t *testing.T) {
 		WebSocket("/socket", testSocketHandler{}).
 		Register(HandleHTTP(http.MethodGet, "/last", func(*http.Request) (any, error) { return nil, nil }))
 
-	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestIntegrationHTTPRoutes(t *testing.T) {
 func TestHTTPServerConnectionTimeouts(t *testing.T) {
 	spec := NewSpec()
 	spec.HTTP()
-	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestHTTPServerConnectionTimeouts(t *testing.T) {
 		t.Fatalf("default timeouts = %v / %v", server.ReadHeaderTimeout, server.IdleTimeout)
 	}
 	config := &config_pb.Server{Http: &config_pb.HttpServerOption{ReadHeaderTimeout: durationpb.New(2 * time.Second), IdleTimeout: durationpb.New(30 * time.Second)}}
-	server, err = newHTTPServer(config, nil, spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err = newHTTPServer(config, nil, spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestHTTPServerDoesNotExposeDefaultMuxPprof(t *testing.T) {
 	http.DefaultServeMux.HandleFunc("/foundation-test-default-mux", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	spec := NewSpec()
 	spec.HTTP()
-	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}

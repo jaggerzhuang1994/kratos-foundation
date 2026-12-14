@@ -15,6 +15,15 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
+func newTestWebSocketHub(t *testing.T) *websocketHub {
+	t.Helper()
+	instruments, err := newWebsocketMetrics(testMetricsProvider{}.Meter("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newWebSocketHub(instruments)
+}
+
 // metricsWebSocket 启动带指标的 WebSocket 端点 /ws，返回客户端连接、hub 与指标 Provider。
 func metricsWebSocket(t *testing.T, handler any, config WebSocketConfig) (*websocket.Conn, *websocketHub, metrics.Provider) {
 	t.Helper()
@@ -28,10 +37,11 @@ func metricsWebSocket(t *testing.T, handler any, config WebSocketConfig) (*webso
 	if err := spec.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	hub := newWebSocketHub()
-	if hub.metrics, err = newWebsocketMetrics(provider.Meter("websocket-metrics-test")); err != nil {
+	instruments, err := newWebsocketMetrics(provider.Meter("websocket-metrics-test"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	hub := newWebSocketHub(instruments)
 	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), hub)
 	if err != nil {
 		t.Fatal(err)
@@ -252,12 +262,4 @@ func TestWebSocketCloseReasonClassification(t *testing.T) {
 	if got := *client.closeReason.Load(); got != websocketCloseServer {
 		t.Fatalf("close reason = %q, want first reason", got)
 	}
-	var m *websocketMetrics
-	ctx := context.Background()
-	m.connectionOpened(ctx, "op")
-	m.connectionClosed(ctx, "op", websocketCloseServer, time.Second)
-	m.messageReceived(ctx, "op", TextMessage, 1)
-	m.messageSent(ctx, "op", BinaryMessage, 1, nil)
-	m.messageHandled(ctx, "op", "ok", time.Second)
-	m.backpressureWaited(ctx, "op")
 }

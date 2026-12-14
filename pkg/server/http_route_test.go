@@ -55,7 +55,7 @@ func TestHandleRouteRunsMiddlewareAndBindsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}

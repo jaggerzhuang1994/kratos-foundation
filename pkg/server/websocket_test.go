@@ -23,8 +23,8 @@ import (
 
 func TestWebsocketHubServeAndStopAreConcurrencySafe(t *testing.T) {
 	handler := newRuntimeWebSocketHandler()
-	_, hub := startConfiguredWebSocket(t, handler, WebSocketConfig{})
-	client := receiveRuntimeValue(t, handler.connected)
+	peer, hub := startConfiguredWebSocket(t, handler, WebSocketConfig{})
+	receiveRuntimeValue(t, handler.connected)
 	ctx, cancel := context.WithTimeout(t.Context(), runtimeTestTimeout)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -37,14 +37,23 @@ func TestWebsocketHubServeAndStopAreConcurrencySafe(t *testing.T) {
 	}
 	wg.Wait()
 	receiveRuntimeValue(t, handler.closed)
-	if hub.serve(client.(*websocketClient)) {
-		t.Fatal("hub accepted client after stopping")
+	// HTTP 监听仍在，刚完成握手的连接应被已停机的 hub 立即关闭。
+	late, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+peer.RemoteAddr().String()+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = late.Close() })
+	if err := late.SetReadDeadline(time.Now().Add(runtimeTestTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := late.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+		t.Fatalf("late connection: %v", err)
 	}
 }
 
 func TestWebSocketServerHandlesConnectionMessagesAndReplies(t *testing.T) {
 	logger := newRuntimeTestLogger(t)
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	handler := newRuntimeWebSocketHandler()
 	server := kratoshttp.NewServer()
 	newWebSocketServer(logger, server, hub).Handle(
@@ -103,7 +112,7 @@ func TestWebSocketServerHandlesConnectionMessagesAndReplies(t *testing.T) {
 
 func TestWebSocketUpgradeNegotiation(t *testing.T) {
 	router := kratoshttp.NewServer()
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	newWebSocketServer(newRuntimeTestLogger(t), router, hub).Handle(
 		"/ws", "/ws", testSocketHandler{}, 0, 0, 0, Upgrader{Subprotocols: []string{"v2", "v1"}},
 	)
@@ -165,7 +174,7 @@ func TestWebSocketHandshakeCanRejectBeforeUpgrade(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("upgrade() error = %v, want %v", err, wantErr)
 	}
-	newWebSocketServer(logger, nil, newWebSocketHub()).Handle(
+	newWebSocketServer(logger, nil, newTestWebSocketHub(t)).Handle(
 		"/unavailable",
 		"/unavailable",
 		runtimeHandshakeHandler{},

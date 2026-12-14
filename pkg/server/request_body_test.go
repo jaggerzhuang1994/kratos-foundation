@@ -41,7 +41,7 @@ func TestRequestBodyLimits(t *testing.T) {
 			{Rule: &config_pb.HttpServerOption_RequestBody_Route_Path{Path: "/raw"}, MaxBytes: 0},
 		},
 	}}}
-	server, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, newRuntimeTestLogger(t), newWebSocketHub())
+	server, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, newRuntimeTestLogger(t), newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}

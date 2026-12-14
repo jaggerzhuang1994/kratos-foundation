@@ -22,7 +22,7 @@ import (
 )
 
 func TestWebSocketPreservesMiddlewareContextUntilConnectionCloses(t *testing.T) {
-	for _, mode := range []string{"close", "abort", "peer close"} {
+	for _, mode := range []string{"close", "shutdown", "peer close"} {
 		t.Run(mode, func(t *testing.T) {
 			handler := &contextWebSocketHandler{handshake: make(chan context.Context, 1), connected: make(chan WebSocketConn, 1), messages: make(chan context.Context, 1), failed: make(chan context.Context, 1), closed: make(chan context.Context, 1)}
 			middlewareDone := make(chan struct{})
@@ -34,7 +34,7 @@ func TestWebSocketPreservesMiddlewareContextUntilConnectionCloses(t *testing.T) 
 					return next(ctx, req)
 				}
 			}
-			hub := newWebSocketHub()
+			hub := newTestWebSocketHub(t)
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), runtimeTestTimeout)
 				defer cancel()
@@ -43,7 +43,9 @@ func TestWebSocketPreservesMiddlewareContextUntilConnectionCloses(t *testing.T) 
 				}
 			})
 			server := kratoshttp.NewServer(kratoshttp.Middleware(propagate))
-			newWebSocketServer(newRuntimeTestLogger(t), server, hub).Handle("/ws", "/ws", handler, 0, 0, 0)
+			// 一条消息仍在处理时也能进入下一次读取。只有读取失败才会调用 OnError，
+			// 等待消息槽位时主动关闭可以直接退出。
+			newWebSocketServer(newRuntimeTestLogger(t), server, hub).Handle("/ws", "/ws", handler, 0, 2, 0)
 			httpServer := httptest.NewServer(server)
 			t.Cleanup(httpServer.Close)
 			peer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/ws", nil)
@@ -92,8 +94,8 @@ func TestWebSocketPreservesMiddlewareContextUntilConnectionCloses(t *testing.T) 
 			switch mode {
 			case "close":
 				err = connection.Close()
-			case "abort":
-				err = connection.(*websocketClient).abort()
+			case "shutdown":
+				err = hub.stop(budget)
 			case "peer close":
 				err = peer.Close()
 			}
@@ -115,9 +117,6 @@ func TestWebSocketPreservesMiddlewareContextUntilConnectionCloses(t *testing.T) 
 			case <-budget.Done():
 				t.Fatal("OnClose not called")
 			}
-			if err := hub.stop(budget); err != nil {
-				t.Fatal(err)
-			}
 		})
 	}
 }
@@ -134,7 +133,7 @@ func TestWebSocketRejectedHandshakePreservesMiddlewareContext(t *testing.T) {
 			return next(ctx, req)
 		}
 	}
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	server := kratoshttp.NewServer(kratoshttp.Middleware(propagate, normalizeErrors(logger)))
 	newWebSocketServer(logger, server, hub).Handle("/ws", "/ws", handler, 0, 0, 0)
 	server.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws", nil))
@@ -185,7 +184,7 @@ func TestWebSocketPanicDiagnosticsFollowConnectionDebug(t *testing.T) {
 						return next(ctx, req)
 					}
 				}
-				hub := newWebSocketHub()
+				hub := newTestWebSocketHub(t)
 				handler := &panicWebSocketHandler{stage: stage, connected: make(chan struct{}), message: make(chan struct{})}
 				server := kratoshttp.NewServer(kratoshttp.Middleware(propagate), kratoshttp.Endpoint(&url.URL{Scheme: "http", Host: "ws.example"}))
 				newWebSocketServer(logger, server, hub).Handle("/ws", "/ws", handler, 0, 0, 0)
@@ -294,7 +293,7 @@ func (c *failedWriteConn) Write(p []byte) (int, error) {
 }
 
 func TestWebSocketWriteFailureClosesConnectionAndReleasesReadLoop(t *testing.T) {
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	handler := newRuntimeWebSocketHandler()
 	server := kratoshttp.NewServer()
 	newWebSocketServer(newRuntimeTestLogger(t), server, hub).Handle("/ws", "/ws", handler, 0, 0, 0, Upgrader{CheckOrigin: func(*http.Request) bool { return true }})
@@ -339,7 +338,7 @@ func TestWebSocketWriteFailureClosesConnectionAndReleasesReadLoop(t *testing.T) 
 }
 
 func TestWebSocketStopDeadlineInterruptsBlockedConnectionClose(t *testing.T) {
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	handler := newRuntimeWebSocketHandler()
 	server := kratoshttp.NewServer()
 	newWebSocketServer(newRuntimeTestLogger(t), server, hub).Handle(
@@ -415,6 +414,9 @@ func TestWebSocketStopDeadlineInterruptsBlockedConnectionClose(t *testing.T) {
 	case <-handler.closed:
 	case <-time.After(time.Second):
 		t.Fatal("forced connection close did not release the read loop")
+	}
+	if !errors.Is(connection.Request().Context().Err(), context.Canceled) {
+		t.Fatal("forced connection close did not cancel its context")
 	}
 }
 
@@ -693,7 +695,7 @@ func startConfiguredWebSocket(t *testing.T, handler any, config WebSocketConfig)
 	if err := spec.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	hub := newWebSocketHub()
+	hub := newTestWebSocketHub(t)
 	server, err := newHTTPServer(nil, nil, spec, newRuntimeTestLogger(t), hub)
 	if err != nil {
 		t.Fatal(err)
@@ -745,7 +747,7 @@ func TestWebSocketMessageLimits(t *testing.T) {
 			if err := spec.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			hub := newWebSocketHub()
+			hub := newTestWebSocketHub(t)
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), runtimeTestTimeout)
 				defer cancel()

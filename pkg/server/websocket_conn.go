@@ -81,7 +81,7 @@ type websocketClient struct {
 	// messageHandlers 归属当前连接的在途消息处理任务，确保 OnClose 不与其并发。
 	messageHandlers sync.WaitGroup
 
-	// metrics 记录连接与消息指标，nil 时不记录。
+	// metrics 记录连接与消息指标。
 	metrics *websocketMetrics
 	// operation 为端点的操作名，作为指标标签。
 	operation string

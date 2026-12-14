@@ -140,13 +140,14 @@ type websocketHub struct {
 	done chan struct{}
 	// doneOnce 确保完成信号只关闭一次。
 	doneOnce sync.Once
-	// metrics 记录连接与消息指标，nil 时不记录；由 Runtime 在注册端点前设置。
+	// metrics 记录连接与消息指标。
 	metrics *websocketMetrics
 }
 
 // newWebSocketHub 创建独立连接集合，确保不同 Runtime 之间没有全局状态。
-func newWebSocketHub() *websocketHub {
+func newWebSocketHub(metrics *websocketMetrics) *websocketHub {
 	return &websocketHub{
+		metrics: metrics,
 		clients: make(map[*websocketClient]struct{}),
 		done:    make(chan struct{}),
 	}

@@ -38,7 +38,6 @@ var websocketConnectionBuckets = []float64{1, 5, 30, 60, 300, 900, 1800, 3600, 7
 var websocketHandleBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 // websocketMetrics 记录服务端 WebSocket 连接与消息指标；握手结果由 HTTP 请求指标记录（成功为 101）。
-// 所有方法对 nil 接收者为空操作，未注入指标 Provider 时不记录。
 type websocketMetrics struct {
 	// connections 当前在线连接数，标签 operation。
 	connections metric.Int64UpDownCounter
@@ -90,32 +89,20 @@ func newWebsocketMetrics(meter metric.Meter) (*websocketMetrics, error) {
 }
 
 func (m *websocketMetrics) connectionOpened(ctx context.Context, operation string) {
-	if m == nil {
-		return
-	}
 	m.connections.Add(ctx, 1, metric.WithAttributes(attribute.String("operation", operation)))
 }
 
 func (m *websocketMetrics) connectionClosed(ctx context.Context, operation, reason string, lifetime time.Duration) {
-	if m == nil {
-		return
-	}
 	m.connections.Add(ctx, -1, metric.WithAttributes(attribute.String("operation", operation)))
 	m.lifetime.Record(ctx, lifetime.Seconds(), metric.WithAttributes(attribute.String("operation", operation), attribute.String("close_reason", reason)))
 }
 
 func (m *websocketMetrics) messageReceived(ctx context.Context, operation string, messageType MessageType, size int) {
-	if m == nil {
-		return
-	}
 	m.received.Add(ctx, 1, metric.WithAttributes(attribute.String("operation", operation), attribute.String("type", messageType.label())))
 	m.receivedBytes.Add(ctx, int64(size), metric.WithAttributes(attribute.String("operation", operation)))
 }
 
 func (m *websocketMetrics) messageSent(ctx context.Context, operation string, messageType MessageType, size int, err error) {
-	if m == nil {
-		return
-	}
 	result := "ok"
 	if err != nil {
 		result = "error"
@@ -127,16 +114,10 @@ func (m *websocketMetrics) messageSent(ctx context.Context, operation string, me
 }
 
 func (m *websocketMetrics) messageHandled(ctx context.Context, operation, result string, duration time.Duration) {
-	if m == nil {
-		return
-	}
 	m.handled.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("operation", operation), attribute.String("result", result)))
 }
 
 func (m *websocketMetrics) backpressureWaited(ctx context.Context, operation string) {
-	if m == nil {
-		return
-	}
 	m.backpressure.Add(ctx, 1, metric.WithAttributes(attribute.String("operation", operation)))
 }
 

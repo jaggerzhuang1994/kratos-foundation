@@ -185,7 +185,7 @@ func TestHTTPHealthPrecedesBusinessFiltersAndPrefix(t *testing.T) {
 	}))
 	health := configuredHealth(config, spec)
 	health.applicationReady = func() bool { return true }
-	srv, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, nil, newWebSocketHub())
+	srv, err := newHTTPServer(config, newHTTPServerOptions(config, nil, spec), spec, nil, newTestWebSocketHub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
