@@ -200,6 +200,7 @@ func TestFromErrorHandlesPlainAndGRPCStatuses(t *testing.T) {
 }
 
 func TestGRPCStatusRoundTripPreservesHTTPData(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
 	want := map[string]any{"rpId": "example.com", "credentialId": "-_8AAQ", "uid": json.Number("9007199254740993")}
 	original := New(400, "CREDENTIAL_REVOKED", "revoked").WithReasonCode(40123).WithHTTPData(want).WithErrStack()
 	restored := FromError(roundTripGRPCStatus(t, original.GRPCStatus()).Err())

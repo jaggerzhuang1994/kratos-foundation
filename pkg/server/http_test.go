@@ -261,6 +261,7 @@ func TestHTTPAndWebSocketRoutesFollowSpecRegistrationOrder(t *testing.T) {
 
 // TestIntegrationHTTPRoutes 验证正式构造链、路由选项、业务中间件及错误编码器的组合契约。
 func TestIntegrationHTTPRoutes(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
 	type request struct {
 		Name string `json:"name"`
 		Mode string `json:"mode"`
@@ -368,7 +369,7 @@ func TestIntegrationHTTPRoutes(t *testing.T) {
 			if response.StatusCode != test.status {
 				t.Fatalf("status=%d want=%d body=%s", response.StatusCode, test.status, body)
 			}
-			if strings.Contains(string(body), "private") {
+			if strings.Contains(string(body), "/private/order.db") || strings.Contains(string(body), "private panic details") || strings.Contains(string(body), `"err_stack"`) {
 				t.Fatalf("internal error leaked: %s", body)
 			}
 			if test.status == http.StatusMovedPermanently {

@@ -30,6 +30,7 @@ func (e *legacyError) GRPCStatus() *status.Status {
 }
 
 func TestLegacyErrorPreservesStatusAndPrivateState(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
 	cause := stderrors.New("database unavailable")
 	metadata := map[string]string{
 		"reason_code": "42201", "err_stack": "private-stack", "http_header": `{"Retry-After":"3"}`,

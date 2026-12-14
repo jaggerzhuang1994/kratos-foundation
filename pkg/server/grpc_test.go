@@ -31,6 +31,7 @@ import (
 
 // TestIntegrationGRPCServices 使用内存连接运行真实 gRPC 编解码和服务分发，不依赖外部服务。
 func TestIntegrationGRPCServices(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
 	observedContext := make(chan observedGRPCContext, 1)
 	listener := bufconn.Listen(1 << 20)
 	t.Cleanup(func() {
