@@ -149,3 +149,52 @@ func TestClusterLockErrorsAndValidation(t *testing.T) {
 		}
 	}
 }
+
+type blockingRefreshLocker struct {
+	memoryLocker
+	entered chan struct{}
+}
+
+func (l *blockingRefreshLocker) TryLock(context.Context, string, time.Duration) (lock.Lease, error) {
+	return &blockingRefreshLease{entered: l.entered}, nil
+}
+
+type blockingRefreshLease struct {
+	memoryLease
+	entered chan struct{}
+}
+
+func (l *blockingRefreshLease) Refresh(ctx context.Context, _ time.Duration) error {
+	close(l.entered)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestClusterLockStopsInFlightRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locker := &blockingRefreshLocker{entered: make(chan struct{})}
+		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(context.Context) error { <-locker.entered; return nil }))
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("run waited for refresh after task returned: %v", elapsed)
+		}
+	})
+}
+
+func TestClusterLockRefreshTimeoutCancelsTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locker := &blockingRefreshLocker{entered: make(chan struct{})}
+		run, _ := clusterCronRun(t, locker, "", 3*time.Second, TaskFunc(func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := run(ctx)
+		if !errors.Is(err, errClusterLockLost) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("refresh timeout: %v", err)
+		}
+	})
+}

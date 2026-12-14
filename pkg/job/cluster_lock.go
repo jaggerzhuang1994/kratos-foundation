@@ -30,7 +30,7 @@ type clusterLock struct {
 // WithClusterLock 让周期任务在共享同一 Locker 的所有实例中每次触发只执行一次：触发时先 TryLock，
 // 拿到租约的实例执行，其余实例跳过本轮（job_triggers_skipped_total reason=cluster_locked）。
 //
-// 执行期间每 ttl/3 续租一次；续租失败说明租约已被他人取得，任务 Context 立即取消，避免两个实例同时执行。
+// 执行期间每 ttl/3 续租一次；单次续租预算为 ttl/3，失败或超时时无法确认租约仍然有效，任务 Context 立即取消，避免两个实例同时执行。
 // 执行结束后不主动释放，租约保留到 TTL 自然过期，用来吸收副本间的时钟偏差，防止另一实例在同一触发点
 // 稍晚再执行一次。因此 ttl 应大于副本间可能的时钟偏差、小于调度间隔，且不小于 1s。
 // key 为空时使用 "job:" + 任务名；多个应用共享同一 Redis 时应带上应用名，避免同名任务互相阻塞。
@@ -56,7 +56,7 @@ func (c *clusterLock) validate(name string) error {
 
 func (c *clusterLock) middleware(log moduleLog, name string, metrics jobAdmissionMetrics) Middleware {
 	return func(next Handler) Handler {
-		return func(ctx context.Context) error {
+		return func(ctx context.Context) (result error) {
 			lease, err := c.locker.TryLock(ctx, c.key, c.ttl)
 			if errors.Is(err, lock.ErrNotAcquired) {
 				// 其他实例已执行本轮，属于正常分工，只记指标与 Debug。
@@ -69,32 +69,35 @@ func (c *clusterLock) middleware(log moduleLog, name string, metrics jobAdmissio
 			}
 			runCtx, cancel := context.WithCancelCause(ctx)
 			defer cancel(nil)
-			done := make(chan struct{})
+			renewCtx, stopRenewal := context.WithCancel(runCtx)
 			var wg sync.WaitGroup
-			wg.Go(func() { c.keepAlive(runCtx, cancel, done, lease, log, name) })
-			err = next(runCtx)
-			close(done)
-			wg.Wait()
-			if cause := context.Cause(runCtx); errors.Is(cause, errClusterLockLost) && ctx.Err() == nil {
-				return errors.Join(err, cause)
-			}
-			return err
+			wg.Go(func() { c.keepAlive(renewCtx, cancel, lease, log, name) })
+			defer func() {
+				// 先中断在途续租，再等协程退出。正常收尾不覆盖任务已有的丢锁原因。
+				stopRenewal()
+				wg.Wait()
+				if cause := context.Cause(runCtx); errors.Is(cause, errClusterLockLost) && ctx.Err() == nil {
+					result = errors.Join(result, cause)
+				}
+			}()
+			return next(runCtx)
 		}
 	}
 }
 
 // keepAlive 在执行期间续租；续租失败时以 errClusterLockLost 取消任务 Context。
-func (c *clusterLock) keepAlive(ctx context.Context, cancel context.CancelCauseFunc, done <-chan struct{}, lease lock.Lease, log moduleLog, name string) {
+func (c *clusterLock) keepAlive(ctx context.Context, cancel context.CancelCauseFunc, lease lock.Lease, log moduleLog, name string) {
 	ticker := time.NewTicker(c.ttl / 3)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-done:
-			return
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := lease.Refresh(ctx, c.ttl); err != nil {
+			refreshCtx, stop := context.WithTimeout(ctx, c.ttl/3)
+			err := lease.Refresh(refreshCtx, c.ttl)
+			stop()
+			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
