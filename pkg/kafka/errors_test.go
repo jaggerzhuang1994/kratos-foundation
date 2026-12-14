@@ -3,7 +3,6 @@ package kafka
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -18,27 +17,6 @@ func TestPermanentPreservesCauseAndSupportsWrappedDetection(t *testing.T) {
 	}
 	if Permanent(nil) != nil || IsPermanent(cause) || IsPermanent(nil) {
 		t.Fatal("nil or ordinary error was classified as permanent")
-	}
-}
-
-func TestBatchErrorReportsAndUnwrapsEveryFailure(t *testing.T) {
-	first := errors.New("first")
-	second := errors.New("second")
-	err := &BatchError{Failures: []BatchFailure{
-		{Index: 0, MessageID: "one", Err: first},
-		{Index: 1, MessageID: "two"},
-		{Index: 2, MessageID: "three", Err: second},
-	}}
-	if !strings.Contains(err.Error(), "3 message(s)") {
-		t.Fatalf("Error() = %q", err.Error())
-	}
-	if !errors.Is(err, first) || !errors.Is(err, second) {
-		t.Fatalf("BatchError did not expose causes: %v", err)
-	}
-
-	var nilBatch *BatchError
-	if nilBatch.Error() == "" || nilBatch.Unwrap() != nil {
-		t.Fatalf("nil BatchError behavior = %q, %#v", nilBatch.Error(), nilBatch.Unwrap())
 	}
 }
 

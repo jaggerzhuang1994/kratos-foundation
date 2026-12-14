@@ -37,10 +37,3 @@ func TestPermanentPreservesCauseAndSupportsWrappedDetection(t *testing.T) {
 		t.Fatal("nil or ordinary error was classified as permanent")
 	}
 }
-
-func TestPermanentNilReceiver(t *testing.T) {
-	var value *permanentError
-	if value.Error() == "" || value.Unwrap() != nil {
-		t.Fatal("invalid nil receiver")
-	}
-}

@@ -12,17 +12,11 @@ type permanentError struct {
 
 // Error 返回永久队列错误及其原因的文本。
 func (e *permanentError) Error() string {
-	if e == nil {
-		return "permanent queue error"
-	}
 	return fmt.Sprintf("permanent queue error: %v", e.err)
 }
 
 // Unwrap 返回底层 Handler 错误，使 errors.Is 和 errors.As 可继续遍历。
 func (e *permanentError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
 	return e.err
 }
 
