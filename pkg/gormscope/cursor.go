@@ -74,19 +74,6 @@ func (keys SortKeys) GetSortKey(model any, sep string) (string, error) {
 // ScopeFromSortKey 应用确定性排序，并按可选游标添加字典序查找条件。
 // 没有排序键时直接保留原查询，忽略游标和分隔符。
 func ScopeFromSortKey(cursor *string, keys SortKeys, sep string) Scope {
-	return scopeFromSortKey(cursor, keys, sep, nil)
-}
-
-// NewCursorScope 固定分隔符，并允许旧接口仅在非空游标的值数量不符时自定义错误。
-// 每次执行到该分支才调用 valueCountError。未提供或返回 nil 时沿用 ErrInvalidCursor。
-// 排序键配置错误和游标值解码失败仍沿用 ScopeFromSortKey 的行为。
-func NewCursorScope(sep string, valueCountError func() error) func(*string, SortKeys) Scope {
-	return func(cursor *string, keys SortKeys) Scope {
-		return scopeFromSortKey(cursor, keys, sep, valueCountError)
-	}
-}
-
-func scopeFromSortKey(cursor *string, keys SortKeys, sep string, valueCountError func() error) Scope {
 	if len(keys) == 0 {
 		return func(db *gorm.DB) *gorm.DB { return db }
 	}
@@ -97,11 +84,6 @@ func scopeFromSortKey(cursor *string, keys SortKeys, sep string, valueCountError
 		if cursor != nil && *cursor != "" {
 			values := strings.Split(*cursor, sep)
 			if len(values) != len(keys) {
-				if valueCountError != nil {
-					if err := valueCountError(); err != nil {
-						return addError(db, err)
-					}
-				}
 				return addError(db, fmt.Errorf("%w: expected %d values", ErrInvalidCursor, len(keys)))
 			}
 			query, arguments, err := cursorQuery(db, keys, values)
