@@ -123,10 +123,10 @@ func TestNewManagerBuildsCachesAndCleansUpConfiguredClients(t *testing.T) {
 func newLocalTestManager(options map[string]connectionOption) *manager {
 	return &manager{
 		conf: &config_pb.Redis{
-			Tracing: &config_pb.RedisTracing{Disable: proto.Bool(true)},
-			Metrics: &config_pb.RedisMetrics{Disable: proto.Bool(true)},
+			Connections: options,
+			Tracing:     &config_pb.RedisTracing{Disable: proto.Bool(true)},
+			Metrics:     &config_pb.RedisMetrics{Disable: proto.Bool(true)},
 		},
-		connOptions: options,
 		connections: make(map[string]*goredis.Client),
 	}
 }
@@ -283,55 +283,8 @@ func TestNewConnectionMapsOptionsWithoutDialing(t *testing.T) {
 			t.Errorf("Redis option %s = %#v, want %#v", field.name, field.got, field.want)
 		}
 	}
-	if _, err := manager.newConnection("missing"); err == nil || !strings.Contains(err.Error(), "option is nil") {
+	if _, err := manager.Connection("missing"); err == nil || !strings.Contains(err.Error(), "option is nil") {
 		t.Fatalf("missing connection error = %v", err)
-	}
-}
-
-func TestInitializeManagerRollsBackInvalidDefault(t *testing.T) {
-	if err := initializeManager(nil, "default"); err == nil {
-		t.Fatal("nil manager accepted")
-	}
-	prepared := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1"})
-	manager := newLocalTestManager(nil)
-	manager.connections["prepared"] = prepared
-	err := initializeManager(manager, "missing")
-	if err == nil || !strings.Contains(err.Error(), "option is nil") || !manager.closed {
-		t.Fatalf("initialize error = %v, closed = %t", err, manager.closed)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if pingErr := prepared.Ping(ctx).Err(); pingErr == nil || !strings.Contains(pingErr.Error(), "closed") {
-		t.Fatalf("failed initialization did not close prepared client: %v", pingErr)
-	}
-}
-
-func TestInitializeManagerCreatesMissingConnectionMap(t *testing.T) {
-	manager := newLocalTestManager(map[string]connectionOption{
-		"default": localConnectionOption("127.0.0.1:6379"),
-	})
-	manager.connections = nil
-	if err := initializeManager(manager, "default"); err != nil {
-		t.Fatal(err)
-	}
-	if manager.Default() == nil || len(manager.connections) != 1 {
-		t.Fatalf("initialized manager = %#v", manager)
-	}
-	if err := manager.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestManagerNilReceiversReturnLifecycleErrors(t *testing.T) {
-	var manager *manager
-	if _, err := manager.Connection("default"); err == nil || !strings.Contains(err.Error(), "manager is nil") {
-		t.Fatalf("nil Connection error = %v", err)
-	}
-	if manager.Default() != nil {
-		t.Fatal("nil Default returned a client")
-	}
-	if err := manager.Close(); err == nil || !strings.Contains(err.Error(), "manager is nil") {
-		t.Fatalf("nil Close error = %v", err)
 	}
 }
 

@@ -3,7 +3,6 @@ package redis
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 
@@ -41,8 +40,6 @@ type manager struct {
 
 	// conf 构造期复制的只读组件配置，不支持热更新。
 	conf componentConfig
-	// connOptions 按连接名保存的客户端配置。
-	connOptions map[string]connectionOption
 
 	// mu 保护客户端缓存和关闭状态。
 	mu sync.Mutex
@@ -79,14 +76,12 @@ func NewManager(
 		metrics: metricsProvider,
 
 		conf:        config,
-		connOptions: map[string]connectionOption{},
 		connections: map[string]*redis.Client{},
 	}
 
-	maps.Copy(c.connOptions, config.GetConnections())
-
-	if err := initializeManager(c, config.GetDefault()); err != nil {
-		return nil, nil, err
+	c.defaultConn, err = c.Connection(config.GetDefault())
+	if err != nil {
+		return nil, nil, errors.Join(err, c.Close())
 	}
 
 	moduleLogger.With("event", "redis.manager.ready", "default", config.GetDefault()).Info("redis manager ready")
@@ -103,41 +98,8 @@ func NewManager(
 	return c, cleanup, nil
 }
 
-// initializeManager 初始化默认连接；失败时同步回收已经创建的 client。
-func initializeManager(m *manager, defaultName string) (err error) {
-	if m == nil {
-		return errors.New("redis manager is nil")
-	}
-	if m.connections == nil {
-		m.connections = make(map[string]*redis.Client)
-	}
-	defer func() {
-		if err != nil {
-			// 构造失败也必须回收部分 client，否则一次启动失败就会遗留连接池。
-			err = errors.Join(err, m.Close())
-		}
-	}()
-
-	defaultConnection, err := m.Connection(defaultName)
-	if err != nil {
-		return err
-	}
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return ErrManagerClosed
-	}
-	m.defaultConn = defaultConnection
-	m.mu.Unlock()
-	return nil
-}
-
 // Connection 延迟创建由 Manager 持有的具名 client；调用方不能单独关闭它。
 func (m *manager) Connection(name string) (*redis.Client, error) {
-	if m == nil {
-		return nil, errors.New("redis manager is nil")
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -157,21 +119,12 @@ func (m *manager) Connection(name string) (*redis.Client, error) {
 		}
 		return nil, err
 	}
-	if client == nil {
-		return nil, fmt.Errorf(
-			"create redis connection %q: client is nil",
-			name,
-		)
-	}
 	m.connections[name] = client
 	return client, nil
 }
 
 // Default 返回 Manager 持有的默认 client；关闭后返回 nil。
 func (m *manager) Default() *redis.Client {
-	if m == nil {
-		return nil
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -182,7 +135,7 @@ func (m *manager) Default() *redis.Client {
 
 // newConnection 按只读配置创建 client，并按组件开关安装遥测钩子。
 func (m *manager) newConnection(name string) (*redis.Client, error) {
-	option := m.connOptions[name]
+	option := m.conf.GetConnections()[name]
 	if option == nil {
 		return nil, fmt.Errorf("redis connection %q option is nil", name)
 	}
@@ -269,9 +222,6 @@ func (m *manager) newConnection(name string) (*redis.Client, error) {
 
 // Close 释放 Manager 创建的全部 client，并聚合关闭错误；重复调用返回同一结果。
 func (m *manager) Close() error {
-	if m == nil {
-		return errors.New("redis manager is nil")
-	}
 	m.closeOnce.Do(func() {
 		m.mu.Lock()
 		m.closed = true
