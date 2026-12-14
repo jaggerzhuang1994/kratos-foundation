@@ -591,7 +591,7 @@ server:
           max_bytes: 0           # 不限制
 ```
 
-WebSocket 升级请求没有请求体，帧数据经接管的连接传输，不受限制（消息大小由 WebSocket 配置的消息上限控制）；gRPC 使用自身的接收上限，也不受影响。上限在路由前按请求路径匹配（含 `path_prefix`），需重启生效。
+WebSocket 升级前的 HTTP 正文同样受限。升级后的消息由 WebSocket 端点的 `MaxMessageBytes` 控制。gRPC 使用自身的接收上限。上限在路由前按请求路径匹配（含 `path_prefix`），需重启生效。
 
 `Health().Checks(...)` 只追加检查函数，不改变文件配置的地址、路径和 disable。
 声明时复制检查切片，运行时再次保存独立切片快照；函数及其捕获的依赖仍由业务持有，必须支持并发探针和 Context 取消。

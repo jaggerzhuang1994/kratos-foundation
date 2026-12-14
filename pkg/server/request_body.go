@@ -59,11 +59,11 @@ func (l requestBodyLimits) limit(path string) int64 {
 }
 
 // filter 在路由前限制请求体：声明的 Content-Length 超限直接 413，分块传输在读取时截断。
-// WebSocket 升级请求没有请求体，帧数据经接管的连接传输，不受 MaxBytesReader 影响，仍显式跳过。
+// 握手前的 HTTP 正文统一受限，升级后经接管连接传输的 WebSocket 帧由端点单独限制。
 func (l requestBodyLimits) filter(next nethttp.Handler) nethttp.Handler {
 	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		limit := l.limit(r.URL.Path)
-		if limit <= 0 || r.Body == nil || r.Body == nethttp.NoBody || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if limit <= 0 || r.Body == nil || r.Body == nethttp.NoBody {
 			next.ServeHTTP(w, r)
 			return
 		}

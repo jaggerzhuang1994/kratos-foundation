@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// 请求体上限：声明长度超限直接 413；分块传输经 Bind 或业务读取超限也返回 413；按路由放大与 0 不限；WebSocket 升级跳过。
+// 请求体上限：声明长度超限直接 413；分块传输经 Bind 或业务读取超限也返回 413；按路由放大与 0 不限；升级前仍检查 HTTP 正文。
 func TestRequestBodyLimits(t *testing.T) {
 	spec := NewSpec()
 	spec.HTTP().Register(func(srv HTTPServer) error {
@@ -74,7 +74,8 @@ func TestRequestBodyLimits(t *testing.T) {
 		{"chunked body over limit read by handler", "/read", true, nil, http.StatusRequestEntityTooLarge},
 		{"prefix override allows uploads", "/upload/file", false, nil, http.StatusOK},
 		{"zero means unlimited", "/raw", true, nil, http.StatusOK},
-		{"websocket upgrade skipped", "/bind", false, map[string]string{"Upgrade": "websocket"}, http.StatusOK},
+		{"upgrade does not exempt declared body", "/bind", false, map[string]string{"Upgrade": "websocket"}, http.StatusRequestEntityTooLarge},
+		{"upgrade does not exempt chunked body", "/bind", true, map[string]string{"Upgrade": "websocket"}, http.StatusRequestEntityTooLarge},
 	} {
 		code, reason := do(tc.path, tc.chunked, tc.headers)
 		if code != tc.code || (tc.code == http.StatusRequestEntityTooLarge && reason != "REQUEST_BODY_TOO_LARGE") {
