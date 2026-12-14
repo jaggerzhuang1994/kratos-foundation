@@ -418,21 +418,25 @@ func TestWebSocketStopDeadlineInterruptsBlockedConnectionClose(t *testing.T) {
 	}
 }
 
-func TestWebsocketClientNilAndInvalidMessageBoundaries(t *testing.T) {
-	c := &websocketClient{}
+func TestWebSocketClientRejectsInvalidMessages(t *testing.T) {
+	handler := newRuntimeWebSocketHandler()
+	_, hub := startConfiguredWebSocket(t, handler, WebSocketConfig{})
+	c := receiveRuntimeValue(t, handler.connected)
 	if err := c.Send(MessageType(99), nil); err == nil {
 		t.Fatal("unsupported message type accepted")
-	}
-	if err := c.Send(TextMessage, nil); err == nil {
-		t.Fatal("nil connection send succeeded")
 	}
 	if err := c.SendJSON(func() {}); err == nil {
 		t.Fatal("unmarshalable JSON value accepted")
 	}
-	first := c.Close()
-	second := c.Close()
-	if first == nil || !errors.Is(second, first) {
-		t.Fatalf("close must return a stable nil-connection error: %v / %v", first, second)
+	for range 2 {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeTestTimeout)
+	defer cancel()
+	if err := hub.stop(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

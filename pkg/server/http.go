@@ -115,9 +115,6 @@ func newHTTPServer(
 			continue
 		}
 		if registration.websocket != nil {
-			if websockets == nil {
-				return fail(errors.New("websocket hub is nil"))
-			}
 			if websocket == nil {
 				websocket = newWebSocketServer(logger, srv, websockets)
 			}

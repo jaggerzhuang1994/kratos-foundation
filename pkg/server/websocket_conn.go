@@ -96,21 +96,13 @@ func (c *websocketClient) setCloseReason(reason string) {
 	c.closeReason.CompareAndSwap(nil, &reason)
 }
 
-// metricsContext 返回记录指标使用的 Context（携带链路信息供 exemplar）；没有握手请求时用 Background。
-func (c *websocketClient) metricsContext() context.Context {
-	if c.request == nil {
-		return context.Background()
-	}
-	return c.request.Context()
-}
-
 // recordClosed 在读循环与 OnClose 全部退出后登记连接结束。
 func (c *websocketClient) recordClosed() {
 	reason := websocketClosePanic
 	if p := c.closeReason.Load(); p != nil {
 		reason = *p
 	}
-	c.metrics.connectionClosed(c.metricsContext(), c.operation, reason, time.Since(c.connectedAt))
+	c.metrics.connectionClosed(c.request.Context(), c.operation, reason, time.Since(c.connectedAt))
 }
 
 // upgrade 依次执行应用握手校验和协议升级，再解析处理器支持的事件接口。
@@ -209,16 +201,12 @@ func (c *websocketClient) readMessage() (int, []byte, error) {
 func (c *websocketClient) resolve() {
 	defer func() {
 		if r := recover(); r != nil {
-			if c.Logger != nil {
-				c.WithContext(c.request.Context()).With("event", "server.websocket.panic.recovered", "stage", "resolve", "panic_type", fmt.Sprintf("%T", r), "panic", fmt.Sprint(r), "stack", string(debug.Stack())).Error("websocket handler panic recovered")
-			}
+			c.WithContext(c.request.Context()).With("event", "server.websocket.panic.recovered", "stage", "resolve", "panic_type", fmt.Sprintf("%T", r), "panic", fmt.Sprint(r), "stack", string(debug.Stack())).Error("websocket handler panic recovered")
 		}
 	}()
 	defer func() {
 		if err := c.close(0); err != nil {
-			if c.Logger != nil {
-				c.WithContext(c.request.Context()).With("event", "server.websocket.close.failed", "error", err).Error("websocket connection close failed")
-			}
+			c.WithContext(c.request.Context()).With("event", "server.websocket.close.failed", "error", err).Error("websocket connection close failed")
 		}
 		// close 已取消连接上下文；等待业务处理自行响应取消，避免 OnClose 与其清理逻辑竞争。
 		c.messageHandlers.Wait()
@@ -242,7 +230,7 @@ func (c *websocketClient) resolve() {
 			if c.onMessageHandler != nil {
 				<-c.messageSlots
 			}
-			if errors.Is(err, websocket.ErrReadLimit) && c.Logger != nil {
+			if errors.Is(err, websocket.ErrReadLimit) {
 				c.WithContext(c.request.Context()).With("event", "server.websocket.message.rejected", "reason", "size_limit", "error", err, "max_message_bytes", c.maxMessageBytes).Warn("websocket message rejected")
 			}
 			if c.onErrorHandler != nil {
@@ -250,19 +238,17 @@ func (c *websocketClient) resolve() {
 			}
 			break
 		}
-		c.metrics.messageReceived(c.metricsContext(), c.operation, MessageType(mt), len(m))
+		c.metrics.messageReceived(c.request.Context(), c.operation, MessageType(mt), len(m))
 		if c.onMessageHandler != nil {
 			c.messageHandlers.Add(1)
 			go func() {
 				defer c.messageHandlers.Done()
 				defer func() { <-c.messageSlots }()
 				start, result := time.Now(), websocketClosePanic
-				defer func() { c.metrics.messageHandled(c.metricsContext(), c.operation, result, time.Since(start)) }()
+				defer func() { c.metrics.messageHandled(c.request.Context(), c.operation, result, time.Since(start)) }()
 				defer func() {
 					if r := recover(); r != nil {
-						if c.Logger != nil {
-							c.WithContext(c.request.Context()).With("event", "server.websocket.panic.recovered", "stage", "on_message", "panic_type", fmt.Sprintf("%T", r), "panic", fmt.Sprint(r), "stack", string(debug.Stack())).Error("websocket handler panic recovered")
-						}
+						c.WithContext(c.request.Context()).With("event", "server.websocket.panic.recovered", "stage", "on_message", "panic_type", fmt.Sprintf("%T", r), "panic", fmt.Sprint(r), "stack", string(debug.Stack())).Error("websocket handler panic recovered")
 					}
 				}()
 				c.onMessageHandler.OnMessage(c, m, MessageType(mt))
@@ -279,7 +265,7 @@ func (c *websocketClient) acquireMessageSlot() bool {
 		return true
 	default:
 	}
-	c.metrics.backpressureWaited(c.metricsContext(), c.operation)
+	c.metrics.backpressureWaited(c.request.Context(), c.operation)
 	select {
 	case c.messageSlots <- struct{}{}:
 		return true
@@ -304,14 +290,11 @@ func (c *websocketClient) Close() error {
 func (c *websocketClient) shutdown(ctx context.Context) error {
 	// 先登记原因：OnShutdown 期间客户端收到通知后主动断开，也应归为停机而不是客户端关闭。
 	c.setCloseReason(websocketCloseShutdown)
-	// 无效连接没有可取消的上下文，直接交给 close 报告错误。
-	if c.conn != nil {
-		closing := c.isClosing()
-		c.cancel()
-		// 业务 Close 或读写失败已开始关闭的连接不再回调，避免向已关闭连接发送。
-		if c.onShutdownHandler != nil && !closing {
-			c.invokeShutdown(ctx)
-		}
+	closing := c.isClosing()
+	c.cancel()
+	// 业务 Close 或读写失败已开始关闭的连接不再回调，避免向已关闭连接发送。
+	if c.onShutdownHandler != nil && !closing {
+		c.invokeShutdown(ctx)
 	}
 	return c.closeGoingAway()
 }
@@ -319,7 +302,7 @@ func (c *websocketClient) shutdown(ctx context.Context) error {
 // invokeShutdown 隔离 OnShutdown 的 panic，保证后续仍发送关闭帧并释放连接。
 func (c *websocketClient) invokeShutdown(ctx context.Context) {
 	defer func() {
-		if r := recover(); r != nil && c.Logger != nil {
+		if r := recover(); r != nil {
 			c.WithContext(c.request.Context()).With("event", "server.websocket.panic.recovered", "stage", "on_shutdown", "panic_type", fmt.Sprintf("%T", r), "panic", fmt.Sprint(r), "stack", string(debug.Stack())).Error("websocket handler panic recovered")
 		}
 	}()
@@ -339,9 +322,7 @@ func (c *websocketClient) isClosing() bool {
 // markClosing 通知读循环连接已开始关闭。
 func (c *websocketClient) markClosing() {
 	c.closingOnce.Do(func() {
-		if c.closing != nil {
-			close(c.closing)
-		}
+		close(c.closing)
 	})
 }
 
@@ -354,11 +335,7 @@ func (c *websocketClient) closeGoingAway() error {
 // close 让读循环退出与主动关闭共用一次资源释放；code 为 0 时不发送关闭帧（读循环自行退出）。
 func (c *websocketClient) close(code int) error {
 	c.closeOnce.Do(func() {
-		if c.conn == nil {
-			c.closeErr = errors.New("websocket connection is nil")
-			return
-		}
-		// 有效连接在 upgrade 中持有取消函数；先通知业务退出，再等待已有写操作。
+		// 先通知业务退出，再等待已有写操作。
 		c.markClosing()
 		c.cancel()
 		c.writeLock.Lock()
@@ -391,9 +368,6 @@ func (c *websocketClient) Send(messageType MessageType, data []byte) error {
 	if messageType != TextMessage && messageType != BinaryMessage {
 		return fmt.Errorf("unsupported websocket message type %d", messageType)
 	}
-	if c.conn == nil {
-		return errors.New("websocket connection is nil")
-	}
 	err := func() error {
 		c.writeLock.Lock()
 		defer c.writeLock.Unlock()
@@ -402,7 +376,7 @@ func (c *websocketClient) Send(messageType MessageType, data []byte) error {
 		}
 		return c.conn.WriteMessage(int(messageType), data)
 	}()
-	c.metrics.messageSent(c.metricsContext(), c.operation, messageType, len(data), err)
+	c.metrics.messageSent(c.request.Context(), c.operation, messageType, len(data), err)
 	if err != nil {
 		c.setCloseReason(websocketCloseWriteFailed)
 		// Gorilla 写失败后的连接不可复用。先释放写锁再关底层连接，使阻塞的读

@@ -252,7 +252,6 @@ func TestWebSocketCloseReasonClassification(t *testing.T) {
 	if got := *client.closeReason.Load(); got != websocketCloseServer {
 		t.Fatalf("close reason = %q, want first reason", got)
 	}
-	client.recordClosed()
 	var m *websocketMetrics
 	ctx := context.Background()
 	m.connectionOpened(ctx, "op")

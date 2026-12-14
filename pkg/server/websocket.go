@@ -162,7 +162,7 @@ func (h *websocketHub) serve(client *websocketClient) bool {
 	h.clients[client] = struct{}{}
 	h.mu.Unlock()
 	client.connectedAt = time.Now()
-	client.metrics.connectionOpened(client.metricsContext(), client.operation)
+	client.metrics.connectionOpened(client.request.Context(), client.operation)
 	go func() {
 		defer func() {
 			client.recordClosed()
