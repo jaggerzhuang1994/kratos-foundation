@@ -462,3 +462,30 @@ func TestFactoryBuildPanicBecomesAcquireError(t *testing.T) {
 		t.Fatalf("AcquireClient error = %v", err)
 	}
 }
+
+func TestForcedCleanupPreservesGrantedLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clientFactory, cleanup, closes := newReadyFactoryWithCleanup(t, "orders")
+		f := clientFactory.(*factory)
+		version := (*f.published.Load())["orders"]
+		want := version.client.httpClient
+		// 将 AcquireClient 暂停在计数成功、尚未读取客户端指针的位置。
+		shard, ok, _ := version.tryAcquire()
+		if !ok || want == nil {
+			t.Fatal("expected a ready HTTP client")
+		}
+		cleanup()
+		httpClient, grpcClient, release, err := f.lease("orders", version, shard)
+		if err != nil || httpClient != want || grpcClient != nil {
+			t.Fatalf("granted lease changed during cleanup: HTTP=%p gRPC=%p err=%v", httpClient, grpcClient, err)
+		}
+		release()
+		release()
+		if got := closes.Load(); got != 1 {
+			t.Fatalf("closed %d times, want 1", got)
+		}
+		if _, _, _, err := f.AcquireClient(t.Context(), "orders"); !errors.Is(err, ErrFactoryClosed) {
+			t.Fatalf("acquire after cleanup: %v", err)
+		}
+	})
+}

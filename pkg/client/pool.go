@@ -127,7 +127,7 @@ type clientLease struct {
 	released atomic.Bool
 }
 
-// lease 在调用方已持有租约计数后返回客户端；租约存续期间版本不会被关闭，读取 client 无需加锁。
+// lease 在调用方已持有租约计数后返回客户端；协议指针发布后保持不变，强制关闭也不清空它们。
 func (f *factory) lease(name string, version *clientVersion, shard int) (*kratoshttp.Client, *stdgrpc.ClientConn, func(), error) {
 	lease := &clientLease{factory: f, name: name, version: version, shard: shard}
 	return version.client.httpClient, version.client.grpcClient, lease.release, nil
@@ -174,7 +174,8 @@ func (f *factory) retireLocked(name string, version *clientVersion, reason retir
 // closeVersion 关闭最后一个租约归还的已退役版本；强制关闭后晚到的归还不会重复关闭。
 func (f *factory) closeVersion(name string, version *clientVersion) {
 	f.mu.Lock()
-	if !version.client.present() {
+	// 只有待排空集合中的版本仍由最后一个归还者负责关闭。
+	if _, pending := f.draining[version]; !pending {
 		f.mu.Unlock()
 		return
 	}
@@ -289,7 +290,8 @@ func detachRetired(name string, version *clientVersion) retiredClient {
 		reason:   version.retireReason,
 		result:   version.client,
 	}
-	version.client = clientResult{}
+	// 移交关闭函数，保留已经取得租约的调用方仍会读取的两个指针。
+	version.client.closeFn = nil
 	return retired
 }
 

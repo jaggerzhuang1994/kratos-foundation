@@ -51,7 +51,7 @@ type clientVersion struct {
 	revision uint64
 	// spec 本版本归一化的只读配置。
 	spec clientSpec
-	// client 本版本持有的协议客户端与释放函数。
+	// client 内的协议指针发布后只读，释放函数由 factory.mu 保护。
 	client clientResult
 	// retired 标记版本已停止授予新租约；在 factory.mu 内写入，快速路径无锁读取。
 	retired atomic.Bool
