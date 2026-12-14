@@ -5,6 +5,13 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
+func optionalModuleLogger(logger log.Logger) log.Logger {
+	if logger == nil {
+		return nil
+	}
+	return logger.WithModule("kafka")
+}
+
 type loggerAdapter struct {
 	// log 接收 Kafka 客户端日志的组件日志器。
 	log log.Logger

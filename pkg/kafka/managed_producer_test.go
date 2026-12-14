@@ -52,7 +52,9 @@ func TestProducerPreparesCopyAndInjectsTraceContext(t *testing.T) {
 
 func TestProducerBatchRejectsInvalidInputBeforePublishing(t *testing.T) {
 	raw := newRecordingProducer()
-	producer, err := NewManagedProducer("orders.created", raw, newDisabledTestObservability(t))
+	obs := newDisabledTestObservability(t)
+	obs.Logger = nil
+	producer, err := NewManagedProducer("orders.created", raw, obs)
 	if err != nil {
 		t.Fatal(err)
 	}

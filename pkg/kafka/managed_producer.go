@@ -59,7 +59,7 @@ func newManagedProducer(
 	return &managedProducer{
 		Producer:    producer,
 		destination: destination,
-		log:         logger.WithModule("kafka"),
+		log:         optionalModuleLogger(logger),
 		telemetry:   telemetry,
 	}
 }

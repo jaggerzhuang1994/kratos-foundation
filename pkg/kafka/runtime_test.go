@@ -194,3 +194,16 @@ func TestConsumerRuntimePreservesParentDeadlineErrorAndCause(t *testing.T) {
 		t.Fatalf("Start error = %v, want deadline exceeded", err)
 	}
 }
+
+func TestConsumerRuntimeWithoutLogger(t *testing.T) {
+	obs := newDisabledTestObservability(t)
+	obs.Logger = nil
+	want := errors.New("consume failed")
+	runtime, err := NewConsumerRuntime(RuntimeConfig{Name: "orders", Destination: "orders.created"}, &immediateErrorConsumer{err: want}, func(context.Context, *Message) error { return nil }, obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Start(t.Context()); !errors.Is(err, want) {
+		t.Fatalf("Start returned %v, want %v", err, want)
+	}
+}

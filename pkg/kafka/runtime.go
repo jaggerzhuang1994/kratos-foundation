@@ -100,7 +100,7 @@ func newConsumerRuntime(
 		config:    config,
 		consumer:  consumer,
 		handler:   handler,
-		log:       logger.WithModule("kafka"),
+		log:       optionalModuleLogger(logger),
 		telemetry: telemetry,
 		retry:     retry,
 		runner:    lifecycle.NewRunner(),

@@ -53,10 +53,7 @@ func newConsumer(
 	logger log.Logger,
 	createClient consumerClientFactory,
 ) Consumer {
-	if logger != nil {
-		logger = logger.WithModule("kafka")
-	}
-	return &consumer{createClient: createClient, logger: logger, config: config}
+	return &consumer{createClient: createClient, logger: optionalModuleLogger(logger), config: config}
 }
 
 // Consume 按 Concurrency 创建独立 Client，暂时性 Kafka 操作失败只恢复对应实例。

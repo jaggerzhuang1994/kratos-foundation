@@ -4,6 +4,8 @@
 
 ## 计划中
 
+- Kafka 受管生产者和消费运行时允许省略 `Observability.Logger`，构造和错误处理不再因缺少日志器而 panic。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 
