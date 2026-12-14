@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	kratosgrpc "github.com/go-kratos/kratos/v2/transport/grpc"
@@ -252,11 +253,15 @@ func TestCollectGRPCServiceNamesSkipsFrameworkServices(t *testing.T) {
 	}
 }
 
+var registerRuntimeNamesProto sync.Once
+
 // NewRuntime 返回的业务 Server 汇报服务名并保留端点与回滚能力，管理端口声明不参与服务注册。
 func TestRuntimeServersReportServiceNames(t *testing.T) {
-	registerTestProto(t, protoregistry.GlobalFiles, "runtime_names_service/runtime.proto", "runtime_names_service", "RuntimeNamesService",
-		testMethod{name: "Get", rule: get("/runtime-names/{id}")},
-	)
+	registerRuntimeNamesProto.Do(func() {
+		registerTestProto(t, protoregistry.GlobalFiles, "runtime_names_service/runtime.proto", "runtime_names_service", "RuntimeNamesService",
+			testMethod{name: "Get", rule: get("/runtime-names/{id}")},
+		)
+	})
 	spec := NewSpec()
 	spec.HTTP().Register(
 		HandleRoute(nethttp.MethodGet, "/runtime-names/{id}", "", func(context.Context, *HTTPRequest) (any, error) { return nil, nil }),
