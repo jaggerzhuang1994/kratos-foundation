@@ -22,7 +22,7 @@
 
 ### 修复
 
-- Kafka 受管生产者和消费运行时允许省略 `Observability.Logger`。Tracing 和 Metrics 仍需提供。
+- 修复手动组装 Kafka 受管生产者或消费运行时时省略 `Observability.Logger` 导致的 panic。标准 Wire 组装会提供 Logger。Tracing 和 Metrics 仍需提供。
 - 客户端工厂在强制清理时保留已授予租约的客户端引用，避免成功返回两个空指针。停机预算耗尽后连接仍会关闭，晚到的 `release` 不会重复关闭。
 - `NewLogBootstrap` 在配置订阅成功后才发布初始日志策略，异步回放在初始化完成后生效。失败时保留原策略并撤销已建立的订阅。
 - `SortKeys.GetSortKey` 收到带类型的空模型指针时返回 `ErrInvalidCursor`，避免反射 panic。
@@ -31,6 +31,7 @@
 
 - 废弃 `database.metrics.refresh_interval`，可从配置中移除。旧配置仍校验正时长。连接池指标由 Prometheus 抓取，采集周期由抓取端控制。
 - Kafka 与 Queue 复用退避计算、可取消等待和指标注册。重试策略、指标名称、单位、标签和追踪语义保持不变。GORM 保留八种公开排序键类型。
+- Kafka、Queue、Redis、OSS、Client、Job 和 WebSocket 精简内部重复校验。保留公开入口的输入校验、可选依赖处理和运行时错误处理。
 - 统一[停机说明](pkg/app/README.md#停机排空与取消边界)，区分 Queue、Cron 的排空与其他任务的立即取消。
 - 构建命令直接发现根模块和 `cmd/*` 下的模块，源码归档无需 Git 元数据。缺少根 `go.mod` 时构建失败。HTTP 和 gRPC 诊断测试显式选择运行环境。
 
@@ -51,6 +52,17 @@
 
 **重构**
 
+- **job**：只在 Spec 注册时过滤空中间件（`32b57ac`）
+- **oss**：在解析配置时绑定驱动并移除内部重复判空（`3e3067b`）
+- **client**：仅在连接池接管前校验构造结果（`947d5ad`）
+- 精简 Kafka 和 Queue 私有永久错误的防御分支与重复测试（`b12d34b`）
+- **server**：构造时注入 WebSocket 指标并用真实连接验证关闭路径（`d7f6e6f`）
+- **server**：信任握手构造的 WebSocket 连接并用真实连接验证停机（`5aa0442`）
+- **queue**：仅在入口校验队列定义与处理器并通过 PostWith 验证非法选项（`70421aa`）
+- **lock**：在创建 Redis 锁时校验选项并信任已获取的租约实例（`4009be7`）
+- **redis**：直接初始化默认连接并移除私有管理器的无效状态检查（`1030e7b`）
+- **kafka**：保留消费入口校验并移除内部重复保护（`541cb2b`）
+- **kafka**：生产者只在入口校验配置并按 SDK 契约对齐批量失败（`7475126`）
 - **observability**：共享消息指标注册，保留 Kafka 和 Queue 的记录语义（`45772a7`）
 - **database**：废弃无实际作用的指标刷新间隔并保留旧配置兼容（`6bb357b`）
 - 复用 Kafka 和 Queue 的可取消等待及饱和退避计算（`d1a0515`）
@@ -58,12 +70,15 @@
 
 **文档**
 
+- **changelog**：起草 v2.19.0 升级说明及提交记录（`27e8277`）
 - **server**：同步协议和配置 Schema 中的 HTTP 正文限制说明（`c5d25e6`）
 - 区分 Queue 与 Cron 排空及其他任务的取消边界（`bce625a`）
 - **changelog**：refresh commit records after v2.18.0（`64eb338`）
 
 **测试**
 
+- **server**：重复运行服务名测试时只注册一次全局协议（`3e4c6ca`）
+- **server**：隔离默认路由注册以支持同进程重复测试（`ee820f9`）
 - 固定 HTTP 脱敏和 gRPC 诊断用例的运行环境（`5c74eec`）
 <!-- changelog:auto:end -->
 
