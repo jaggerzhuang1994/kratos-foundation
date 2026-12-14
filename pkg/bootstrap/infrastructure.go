@@ -43,12 +43,15 @@ func NewLogBootstrap(spec *app.Spec, manager config.Manager, logger log.Logger) 
 	if err := log.ValidateRuntimeConfig(initial); err != nil {
 		return LogBootstrap{}, nil, fmt.Errorf("log bootstrap: validate policy: %w", err)
 	}
-	global := logger
-	spec.RegisterLogger(global)
-	if err := log.ApplyRuntimeConfig(initial); err != nil {
-		return LogBootstrap{}, nil, fmt.Errorf("log bootstrap: apply initial policy: %w", err)
-	}
+	// Manager 异步回放最新快照。先确认订阅成功，再发布初始策略，
+	// 避免订阅失败污染进程，也避免初始策略覆盖先到的回放。
+	ready := make(chan struct{})
+	initialized := false
 	cancel, err := manager.Subscribe("log", new(log.RuntimeConfig), func(_ string, value any, err error) {
+		<-ready
+		if !initialized {
+			return
+		}
 		if err == nil {
 			err = log.ApplyRuntimeConfig(value.(*log.RuntimeConfig))
 		}
@@ -57,12 +60,25 @@ func NewLogBootstrap(spec *app.Spec, manager config.Manager, logger log.Logger) 
 		}
 	}, new(log.RuntimeConfig))
 	if err != nil {
+		close(ready)
 		return LogBootstrap{}, nil, fmt.Errorf("log bootstrap: subscribe policy: %w", err)
 	}
 
+	defer func() {
+		close(ready)
+		if !initialized {
+			cancel()
+		}
+	}()
+	spec.RegisterLogger(logger)
+	if err := log.ApplyRuntimeConfig(initial); err != nil {
+		return LogBootstrap{}, nil, fmt.Errorf("log bootstrap: apply initial policy: %w", err)
+	}
+
 	// 保留每次安装的独立身份供 cleanup 判断所有权，不附加固定 caller 跳栈。
-	installed := global.With()
+	installed := logger.With()
 	restore := log.SetLogger(installed)
+	initialized = true
 	cleanup := func() {
 		cancel()
 		restore()

@@ -130,7 +130,7 @@ flowchart TD
 | 构造函数 | 返回标记 | 组装职责 |
 | --- | --- | --- |
 | `NewAppInfoBootstrap(spec, info)` | `AppInfoBootstrap` | 登记身份并设置日志服务字段 |
-| `NewLogBootstrap(spec, manager, logger)` | `LogBootstrap` | 订阅 log 配置、登记 Logger，安装全局 Logger；cleanup 取消订阅并恢复绑定 |
+| `NewLogBootstrap(spec, manager, logger)` | `LogBootstrap` | 订阅成功后登记 Logger 并发布初始策略，随后允许异步回放。初始化失败保留原日志策略。cleanup 取消订阅并恢复全局 Logger 绑定 |
 | `NewTracingBootstrap()` | `TracingBootstrap` | 设置日志中的 trace/span 动态字段 |
 | `NewMetricsBootstrap(spec, meter, pusher, logger)` | `MetricsBootstrap, error` | 将默认 Meter 注入 App Context，并注册 `app_ready` 就绪指标（1 就绪，0 启动中、停机中或启动失败）与 `log_events_total{event}`（panic 恢复、配置拒绝等异常日志的计数，见 [pkg/log](../log/README.md#事件与级别)）；`pusher`（`metrics.NewPusher`，未配置 `metrics.push.url` 时为 nil）非 nil 时登记停止后钩子，应用结束后推送一次 Pushgateway，失败只记 WARN |
 | `NewServerBootstrap(application, servers, manager, logger, metrics, tracing, boot)` | `ServerBootstrap` | 按统一 Spec 构造和登记服务器，返回 cleanup |

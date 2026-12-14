@@ -361,6 +361,7 @@ func TestLogBootstrapHotReloadsExistingViews(t *testing.T) {
 type logPolicyManager struct {
 	config.Manager
 	callback              config.Observer
+	initial               foundationlog.RuntimeConfig
 	loadErr, subscribeErr error
 	cancelled             bool
 }
@@ -369,7 +370,7 @@ func (m *logPolicyManager) Load(_ string, target any, _ ...any) error {
 	if m.loadErr != nil {
 		return m.loadErr
 	}
-	*target.(*foundationlog.RuntimeConfig) = foundationlog.RuntimeConfig{}
+	*target.(*foundationlog.RuntimeConfig) = m.initial
 	return nil
 }
 func (m *logPolicyManager) Subscribe(key string, _ any, observer config.Observer, _ ...any) (func(), error) {
@@ -403,6 +404,53 @@ func TestLogBootstrapPolicyFailureBoundaries(t *testing.T) {
 				t.Fatal("subscription cleanup mismatch")
 			}
 		})
+	}
+}
+
+func TestLogBootstrapFailurePreservesPolicy(t *testing.T) {
+	cfg := bootstrapConfig()
+	cfg.Level = kratoslog.LevelDebug
+	cfg.File.Path = filepath.Join(t.TempDir(), "bootstrap.log")
+	cfg.File.Disable = false
+	cfg.File.Rotating.Disable = true
+	logger, cleanup, err := testlog.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	policy := &foundationlog.RuntimeConfig{File: &foundationlog.FilePolicy{Level: proto.String("debug")}}
+	if err := foundationlog.ApplyRuntimeConfig(policy); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{}); err != nil {
+			t.Error(err)
+		}
+	}()
+	logger.Debug("before-bootstrap")
+	manager := &logPolicyManager{subscribeErr: errors.New("subscription failed")}
+	spec := app.NewSpec()
+	if _, _, err := bootstrap.NewLogBootstrap(spec, manager, logger); !errors.Is(err, manager.subscribeErr) {
+		t.Fatalf("subscription error: %v", err)
+	}
+	logger.Debug("after-subscribe-error")
+
+	// 目录不能作为日志文件。登记成功后准备输出失败也必须撤销订阅，忽略在途回放。
+	manager.subscribeErr = nil
+	manager.initial.File = &foundationlog.FilePolicy{Path: proto.String(t.TempDir())}
+	if _, _, err := bootstrap.NewLogBootstrap(spec, manager, logger); err == nil || !manager.cancelled {
+		t.Fatalf("apply failure: err=%v cancelled=%v", err, manager.cancelled)
+	}
+	manager.callback("log", &foundationlog.RuntimeConfig{}, nil)
+	logger.Debug("after-apply-error")
+	body, err := os.ReadFile(cfg.File.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []string{"before-bootstrap", "after-subscribe-error", "after-apply-error"} {
+		if !strings.Contains(string(body), msg) {
+			t.Errorf("previous policy lost: missing %q", msg)
+		}
 	}
 }
 
