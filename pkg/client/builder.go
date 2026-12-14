@@ -64,49 +64,29 @@ func newBuilder(
 
 // build 按客户端协议创建一个可由 Factory 接管关闭责任的传输客户端。
 func (b *builder) build(ctx context.Context, spec clientSpec) (clientResult, error) {
-	var (
-		result clientResult
-		err    error
-	)
-
 	switch spec.protocol {
 	case config_pb.Protocol_GRPC:
-		var client *stdgrpc.ClientConn
-		client, err = b.newGRPCClient(ctx, spec)
-		if err == nil {
-			result = clientResult{grpcClient: client, closeFn: client.Close}
+		client, err := b.newGRPCClient(ctx, spec)
+		if err != nil {
+			return clientResult{}, err
 		}
+		return clientResult{grpcClient: client, closeFn: client.Close}, nil
 	case config_pb.Protocol_HTTP, config_pb.Protocol_HTTPS:
-		var (
-			client         *kratoshttp.Client
-			closeTransport func()
-		)
-		client, closeTransport, err = b.newHTTPClient(ctx, spec)
-		if err == nil {
-			result = clientResult{
-				httpClient: client,
-				closeFn: func() error {
-					closeErr := client.Close()
-					if closeTransport != nil {
-						closeTransport()
-					}
-					return closeErr
-				},
-			}
+		client, releaseTransport, err := b.newHTTPClient(ctx, spec)
+		if err != nil {
+			return clientResult{}, err
 		}
+		return clientResult{
+			httpClient: client,
+			closeFn: func() error {
+				closeErr := client.Close()
+				releaseTransport()
+				return closeErr
+			},
+		}, nil
 	default:
-		err = fmt.Errorf("%w: %s (%d)", ErrInvalidProtocol, spec.protocol, spec.protocol)
+		return clientResult{}, fmt.Errorf("%w: %s (%d)", ErrInvalidProtocol, spec.protocol, spec.protocol)
 	}
-	if err != nil {
-		return clientResult{}, err
-	}
-	if err := result.validate(); err != nil {
-		if closeErr := result.close(); closeErr != nil {
-			return clientResult{}, fmt.Errorf("close invalid client result: %w", closeErr)
-		}
-		return clientResult{}, err
-	}
-	return result, nil
 }
 
 func (b *builder) newGRPCClient(ctx context.Context, spec clientSpec) (*stdgrpc.ClientConn, error) {
