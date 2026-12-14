@@ -326,7 +326,9 @@ func TestChainMiddlewaresPreservesDeclaredNesting(t *testing.T) {
 			}
 		}
 	}
-	err := chainMiddlewares(wrap("one"), nil, wrap("two"))(func(context.Context) error { events = append(events, "run"); return nil })(context.Background())
+	spec := NewSpec()
+	spec.Middleware(wrap("one"), nil, wrap("two"))
+	err := chainMiddlewares(spec.middlewares...)(func(context.Context) error { events = append(events, "run"); return nil })(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

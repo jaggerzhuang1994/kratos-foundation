@@ -33,9 +33,7 @@ func JobNameFromContext(ctx context.Context) string {
 func chainMiddlewares(middlewares ...Middleware) Middleware {
 	return func(next Handler) Handler {
 		for index := len(middlewares) - 1; index >= 0; index-- {
-			if middlewares[index] != nil {
-				next = middlewares[index](next)
-			}
+			next = middlewares[index](next)
 		}
 		return next
 	}
