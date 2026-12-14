@@ -35,14 +35,17 @@ func (keys SortKeys) GetSortKey(model any, sep string) (string, error) {
 	if err := validateSortKeys(keys, sep); err != nil {
 		return "", err
 	}
-	if model == nil {
+	modelValue := reflect.ValueOf(model)
+	for modelValue.Kind() == reflect.Pointer {
+		modelValue = modelValue.Elem()
+	}
+	if !modelValue.IsValid() {
 		return "", fmt.Errorf("%w: model is nil", ErrInvalidCursor)
 	}
 	modelSchema, err := schema.Parse(model, &schemaCache, schema.NamingStrategy{})
 	if err != nil {
 		return "", fmt.Errorf("parse cursor model: %w", err)
 	}
-	modelValue := reflect.ValueOf(model)
 	values := make([]string, 0, len(keys))
 	for _, key := range keys {
 		fieldName := key.field()
@@ -57,6 +60,10 @@ func (keys SortKeys) GetSortKey(model any, sep string) (string, error) {
 		encoded, encodeErr := key.encode(value)
 		if encodeErr != nil {
 			return "", fmt.Errorf("%w: encode %q: %v", ErrInvalidCursor, key.field(), encodeErr)
+		}
+		// 空游标表示首页。复合键有分隔符，可以保留其中的空字符串。
+		if len(keys) == 1 && encoded == "" {
+			return "", fmt.Errorf("%w: single sort value is empty", ErrInvalidCursor)
 		}
 		if strings.Contains(encoded, sep) {
 			return "", fmt.Errorf("%w: value for %q contains separator", ErrInvalidCursor, key.field())

@@ -151,6 +151,8 @@ keys := gormscope.SortKeys{
 
 ### 分隔符和错误处理
 
+`GetSortKey` 遇到空模型指针或单个字符串键的值为空时返回 `ErrInvalidCursor`。空游标保留给首页。如果字段可能为空，请在排序键末尾加入唯一主键，例如 `SortKeys{StringAscSortKey("name"), NumberAscSortKey("id")}`。复合键允许字符串分量为空。
+
 分隔符不能为空，且字符串排序值不能包含该分隔符。应选择不会出现在业务值中的固定分隔符；如果字符串值无法满足这一约束，应在应用层先使用无歧义编码。
 
 无效排序键、值数量、时间或数值会返回或记录 `ErrInvalidCursor`：

@@ -180,6 +180,12 @@ func TestGetSortKeyRejectsInvalidModelsFieldsAndValues(t *testing.T) {
 		When *time.Time
 		Name string
 	}
+	var missing *model
+	for _, value := range []any{missing, &missing} {
+		if _, err := (SortKeys{NumberAscSortKey("id")}).GetSortKey(value, ":"); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("nil %T: %v", value, err)
+		}
+	}
 	if _, err := (SortKeys{NumberAscSortKey("missing")}).GetSortKey(model{}, ":"); !errors.Is(err, ErrInvalidCursor) || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("missing field error = %v", err)
 	}
@@ -285,4 +291,37 @@ func FuzzScopeFromSortKeyHandlesUntrustedCursor(f *testing.F) {
 	f.Fuzz(func(t *testing.T, cursor string) {
 		_ = ScopeFromSortKey(&cursor, keys, "|")(db.Session(&gorm.Session{DryRun: true})).Find(&[]map[string]any{})
 	})
+}
+
+func TestEmptyStringCursorRequiresTieBreaker(t *testing.T) {
+	t.Parallel()
+	row := scopeRecord{ID: 1}
+	for _, key := range []SortKey{StringAscSortKey("name"), StringDescSortKey("name")} {
+		if _, err := (SortKeys{key}).GetSortKey(&row, ":"); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("empty %T: %v", key, err)
+		}
+	}
+	db := openTestDB(t)
+	if err := db.AutoMigrate(&scopeRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]scopeRecord{row, {ID: 2}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	keys := SortKeys{StringAscSortKey("name"), NumberAscSortKey("id")}
+	cursor := ""
+	for _, want := range []uint64{1, 2} {
+		var page []scopeRecord
+		if err := db.Scopes(ScopeFromSortKey(&cursor, keys, ":")).Limit(1).Find(&page).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(page) != 1 || page[0].ID != want {
+			t.Fatalf("cursor %q returned %+v, want id %d", cursor, page, want)
+		}
+		next, err := keys.GetSortKey(&page[0], ":")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursor = next
+	}
 }
