@@ -4,26 +4,67 @@
 
 ## 计划中
 
-- 废弃 `database.metrics.refresh_interval`，示例不再设置该字段。旧配置保留正时长校验，Prometheus 抓取周期不受该值影响。
-
-- `NewLogBootstrap` 在订阅成功后才发布初始日志策略。初始化失败保留旧策略，已登记的订阅会被取消。
-
-- `gormscope.GetSortKey` 对空模型指针和单个键生成的空字符串返回 `ErrInvalidCursor`。空字符串仍表示首页，字段允许为空时请追加唯一主键。
-
-- 所有业务 HTTP 请求体统一执行路由大小上限，升级前超限的正文也返回 413。WebSocket 消息上限保持不变。
-
-- Cron 任务退出时取消在途续租并等待退出。单次续租超时为 `ttl/3`，运行中超时按丢锁处理。自定义 Locker 必须响应取消。
-
-- Client 强制清理不再清空已授予租约的客户端指针。停机预算耗尽时连接仍会关闭，晚到的 `release` 不会重复关闭。
-
-- Kafka 受管生产者和消费运行时允许省略 `Observability.Logger`，构造和错误处理不再因缺少日志器而 panic。
-
 <!-- changelog:auto:start -->
 ### 提交记录
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
 - 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.19.0（2026-12-14）
+
+### 升级风险
+
+- **单键空字符串游标。** `SortKeys.GetSortKey` 对单个字符串排序键的空值返回 `ErrInvalidCursor`，防止下一页重复读取首页。空游标输入仍表示首页。字段可能为空时请追加唯一主键，详见[游标约束](pkg/gormscope/README.md#分隔符和错误处理)。切换为复合键会改变游标格式，已有接口需同步更新读写两端。
+- **Cron 集群锁。** 续租间隔和单次续租超时均为 `ttl/3`。执行中续租超时按丢锁处理，任务 Context 被取消。请按后端延迟核对 TTL，并确保自定义 `Lease.Refresh` 响应 Context 取消。任务退出时会中断在途续租并等待退出，锁仍按 TTL 自然过期。
+- **HTTP 正文。** 升级前的 HTTP 请求体同样受路径和全局上限约束，超限按既有规则返回 413。升级后的 WebSocket 消息仍由 `MaxMessageBytes` 控制。
+
+### 修复
+
+- Kafka 受管生产者和消费运行时允许省略 `Observability.Logger`。Tracing 和 Metrics 仍需提供。
+- 客户端工厂在强制清理时保留已授予租约的客户端引用，避免成功返回两个空指针。停机预算耗尽后连接仍会关闭，晚到的 `release` 不会重复关闭。
+- `NewLogBootstrap` 在配置订阅成功后才发布初始日志策略，异步回放在初始化完成后生效。失败时保留原策略并撤销已建立的订阅。
+- `SortKeys.GetSortKey` 收到带类型的空模型指针时返回 `ErrInvalidCursor`，避免反射 panic。
+
+### 配置与维护
+
+- 废弃 `database.metrics.refresh_interval`，可从配置中移除。旧配置仍校验正时长。连接池指标由 Prometheus 抓取，采集周期由抓取端控制。
+- Kafka 与 Queue 复用退避计算、可取消等待和指标注册。重试策略、指标名称、单位、标签和追踪语义保持不变。GORM 保留八种公开排序键类型。
+- 统一[停机说明](pkg/app/README.md#停机排空与取消边界)，区分 Queue、Cron 的排空与其他任务的立即取消。
+- 构建命令直接发现根模块和 `cmd/*` 下的模块，源码归档无需 Git 元数据。缺少根 `go.mod` 时构建失败。HTTP 和 gRPC 诊断测试显式选择运行环境。
+
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+**修复**
+
+- **bootstrap**：订阅成功后再发布初始日志策略并按顺序回放（`08db56a`）
+- **gormscope**：拒绝空模型指针和与首页歧义的空游标（`87a0a24`）
+- **server**：对升级前的 HTTP 正文统一执行大小限制（`d2b69fb`）
+- **job**：任务退出时先取消在途续租并限制单次续租时间（`1a01aa0`）
+- **client**：强制清理只移交关闭权并保留已授予的客户端引用（`b6f1cba`）
+- **kafka**：允许受管生产者和消费运行时省略日志器（`cd3f593`）
+- **build**：直接发现根模块和命令模块，避免源码归档跳过验证（`6d70299`）
+
+**重构**
+
+- **observability**：共享消息指标注册，保留 Kafka 和 Queue 的记录语义（`45772a7`）
+- **database**：废弃无实际作用的指标刷新间隔并保留旧配置兼容（`6bb357b`）
+- 复用 Kafka 和 Queue 的可取消等待及饱和退避计算（`d1a0515`）
+- **gormscope**：将八个排序键类型的重复转发收敛为单一内部方法（`b942081`）
+
+**文档**
+
+- **server**：同步协议和配置 Schema 中的 HTTP 正文限制说明（`c5d25e6`）
+- 区分 Queue 与 Cron 排空及其他任务的取消边界（`bce625a`）
+- **changelog**：refresh commit records after v2.18.0（`64eb338`）
+
+**测试**
+
+- 固定 HTTP 脱敏和 gRPC 诊断用例的运行环境（`5c74eec`）
 <!-- changelog:auto:end -->
 
 ## v2.18.0（2026-12-12）
