@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -158,7 +157,7 @@ type Worker[T any] struct {
 	config workerConfig
 	// store 为并发领取循环共享的存储后端。
 	store Store
-	// handlers 按完整消息版本匹配处理器，构造时复制后只读。
+	// handlers 由 WorkerWithExecution 创建，按完整消息版本匹配处理器。
 	handlers map[string]taskHandler
 	// retry 保存已校验的领取次数与退避策略。
 	retry retryPolicy
@@ -190,19 +189,11 @@ type Worker[T any] struct {
 	statsTimeout time.Duration
 }
 
-// newWorker 复制 Handler 表并校验执行窗口，构造阶段不调用 Store。
+// newWorker 接管 Handler 表并校验执行窗口，构造阶段不调用 Store。
 func newWorker[T any](config workerConfig, store Store, handlers map[string]taskHandler, observability Observability) (*Worker[T], error) {
 	config, err := config.resolve()
 	if err != nil {
 		return nil, err
-	}
-	if len(handlers) == 0 {
-		return nil, errors.New("queue worker handlers are empty")
-	}
-	for name, handler := range handlers {
-		if name == "" || strings.TrimSpace(name) != name || handler == nil {
-			return nil, errors.New("queue worker handler is invalid")
-		}
 	}
 	retry, err := resolveRetryPolicy(config.Retry)
 	if err != nil {
@@ -221,7 +212,7 @@ func newWorker[T any](config workerConfig, store Store, handlers map[string]task
 	}
 	recorder, _ := store.(ErrorRecorder)
 	aborted, abort := context.WithCancel(context.Background())
-	return &Worker[T]{config: config, store: store, handlers: maps.Clone(handlers), retry: retry, log: observability.Logger.WithModule("queue"), telemetry: telemetry, runner: lifecycle.NewRunner(), renewer: renewer, recorder: recorder, aborted: aborted, abort: abort, metrics: observability.Metrics, statsTimeout: defaultStatsTimeout}, nil
+	return &Worker[T]{config: config, store: store, handlers: handlers, retry: retry, log: observability.Logger.WithModule("queue"), telemetry: telemetry, runner: lifecycle.NewRunner(), renewer: renewer, recorder: recorder, aborted: aborted, abort: abort, metrics: observability.Metrics, statsTimeout: defaultStatsTimeout}, nil
 }
 
 // Start 阻塞运行所有领取循环；存储瞬时故障在循环内退避重试，只有 Store 违反契约时取消同实例其他循环并返回错误。
@@ -270,7 +261,7 @@ func (w *Worker[T]) Start(ctx context.Context) error {
 // registerStats 在 Store 支持统计时为本队列注册积压采集，返回注销函数；不支持、已关闭或注册失败时返回 nil。
 // 注册失败只影响监控，记录日志后继续消费，不让 Worker 启动失败。
 func (w *Worker[T]) registerStats(ctx context.Context) func() error {
-	if w.statsDisabled || w.metrics == nil {
+	if w.statsDisabled {
 		return nil
 	}
 	source, ok := w.store.(StatsProvider)

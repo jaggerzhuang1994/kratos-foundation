@@ -437,7 +437,7 @@ func TestWorkerLogsWritebackFailureDuringShutdown(t *testing.T) {
 	t.Fatalf("missing storage failure log: %s", logs)
 }
 
-func TestWorkerConfigurationAndErrorClassification(t *testing.T) {
+func TestWorkerConfiguration(t *testing.T) {
 	obs, _ := testObservability(t)
 	for _, tc := range []struct {
 		name   string
@@ -450,11 +450,6 @@ func TestWorkerConfigurationAndErrorClassification(t *testing.T) {
 				t.Fatal("accepted invalid config")
 			}
 		})
-	}
-	for _, handlers := range []map[string]taskHandler{nil, {"x": nil}, {" ": func(context.Context, *Task) error { return nil }}} {
-		if _, err := newWorker[*Task](workerConfig{Name: "w", Queue: "q"}, nil, handlers, obs); err == nil {
-			t.Fatal("accepted handlers")
-		}
 	}
 }
 

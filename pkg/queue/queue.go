@@ -162,10 +162,6 @@ var taskPropagator = propagation.NewCompositeTextMapPropagator(propagation.Trace
 // newDispatcher 创建具备输入复制、校验及 trace 传播的任务投递入口。
 // name 是观测使用的逻辑队列名，应描述 Store 绑定的队列，不用于选择 Repo 或数据库表。
 func newDispatcher(name string, store Store, observability Observability) (*dispatcher, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return nil, errors.New("queue name is empty")
-	}
 	telemetry, err := internaltelemetry.New(observability.Tracing, observability.Metrics)
 	if err != nil {
 		return nil, fmt.Errorf("create queue dispatcher telemetry: %w", err)
@@ -201,14 +197,7 @@ func (d *dispatcher) dispatch(ctx context.Context, task *Task) (string, error) {
 }
 
 func prepareTask(task *Task, now time.Time) (*Task, error) {
-	if task == nil {
-		return nil, errors.New("queue task is nil")
-	}
 	task = task.Clone()
-	task.MessageVersion = strings.TrimSpace(task.MessageVersion)
-	if task.MessageVersion == "" {
-		return nil, errors.New("queue task message version is empty")
-	}
 	if task.ID == "" {
 		task.ID = uuid.NewString()
 	}
@@ -220,9 +209,7 @@ func prepareTask(task *Task, now time.Time) (*Task, error) {
 			return nil, errors.New("queue task header key is empty")
 		}
 	}
-	if task.CreatedAt.IsZero() {
-		task.CreatedAt = now
-	}
+	task.CreatedAt = now
 	if task.AvailableAt.IsZero() {
 		task.AvailableAt = now
 	}

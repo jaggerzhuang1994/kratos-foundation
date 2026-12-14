@@ -30,7 +30,7 @@ func TestQueueDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, err := publisher.Post(context.Background(), "hello")
-	if err != nil || id == "" || stored.MessageVersion != "string.v1" || string(stored.Payload) != `"hello"` {
+	if err != nil || id == "" || stored.MessageVersion != "string.v1" || stored.CreatedAt.IsZero() || !stored.AvailableAt.Equal(stored.CreatedAt) || string(stored.Payload) != `"hello"` {
 		t.Fatalf("publish: %s %v %+v", id, err, stored)
 	}
 	at := time.Now().Add(time.Hour)
@@ -263,31 +263,22 @@ func TestDispatchOwnsSnapshotAndPropagatesTrace(t *testing.T) {
 	if id != "stable" || !errors.Is(err, failure) {
 		t.Fatalf("identity/cause %q %v", id, err)
 	}
-	if _, err = dispatcher.dispatch(context.Background(), nil); err == nil {
-		t.Fatal("accepted nil")
-	}
-	if _, err = newDispatcher(" ", store, obs); err == nil {
-		t.Fatal("accepted empty name")
-	}
 }
 
-func TestPrepareTaskValidation(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		task *Task
-	}{
-		{"nil", nil}, {"type", &Task{}}, {"blank id", &Task{ID: " ", MessageVersion: "x"}}, {"long id", &Task{ID: strings.Repeat("x", 129), MessageVersion: "x"}}, {"header", &Task{MessageVersion: "x", Headers: map[string]string{" ": "v"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := prepareTask(tc.task, time.Now()); err == nil {
-				t.Fatal("accepted invalid task")
-			}
-		})
+func TestPostWithRejectsInvalidOptions(t *testing.T) {
+	obs, _ := testObservability(t)
+	publisher, err := NewQueue(Definition[string]{Queue: "mail"}, &storeStub{}, obs)
+	if err != nil {
+		t.Fatal(err)
 	}
-	now := time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC)
-	task, err := prepareTask(&Task{MessageVersion: " x "}, now)
-	if err != nil || task.MessageVersion != "x" || !task.AvailableAt.Equal(now) || !task.CreatedAt.Equal(now) {
-		t.Fatalf("defaults %#v %v", task, err)
+	for _, options := range []PostOptions{
+		{ID: " "},
+		{ID: strings.Repeat("x", 129)},
+		{Headers: map[string]string{" ": "v"}},
+	} {
+		if _, err := publisher.PostWith(t.Context(), "hello", options); err == nil {
+			t.Fatalf("accepted invalid options: %+v", options)
+		}
 	}
 }
 
