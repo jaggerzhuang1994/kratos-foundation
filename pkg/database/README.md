@@ -273,6 +273,8 @@ flowchart TD
 
 ## 指标与生命周期
 
+`database.metrics.refresh_interval` 已废弃，可删除。旧配置仍接受正时长。连接池指标在 Prometheus 抓取时采集，采集间隔由抓取端配置。
+
 GORM tracing 插件只记录 trace，不向全局 OpenTelemetry MeterProvider 注册指标。数据库指标统一使用构造函数注入的 `metrics.Provider`，由 `database.metrics.disable` 控制。旧配置 `database.tracing.exclude_metrics` 仅为兼容保留，不再改变行为。
 
 启用数据库指标时（`database.metrics.disable` 省略或为 `false`），所有具名连接自动安装 GORM SQL 操作回调：

@@ -857,7 +857,7 @@
     ".kratos_foundation_pb.GormMetrics.refresh_interval": {
       "type": "string",
       "pattern": "^-?[0-9]+(\\.[0-9]{1,9})?s$",
-      "description": "刷新间隔 默认15s"
+      "description": "已废弃，仅兼容旧配置。连接池指标按抓取请求采集，此值不控制刷新频率。"
     },
     ".kratos_foundation_pb.GormTracing": {
       "properties": {

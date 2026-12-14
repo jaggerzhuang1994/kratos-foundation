@@ -84,6 +84,7 @@ func validateDatabaseConfig(
 		}
 	}
 	metricsConfig := config.GetMetrics()
+	//nolint:staticcheck // SA1019 旧配置仍须校验正时长，采集器不使用此值。
 	if interval := metricsConfig.GetRefreshInterval(); interval != nil && interval.AsDuration() <= 0 {
 		return errors.New("validate database config: metrics refresh interval must be positive")
 	}

@@ -167,6 +167,6 @@ message GormMetrics {
   optional bool disable = 1;
   // 常量labels
   map<string, string> labels = 2;
-  // 刷新间隔 默认15s
-  optional google.protobuf.Duration refresh_interval = 3;
+  // 已废弃，仅兼容旧配置。连接池指标按抓取请求采集，此值不控制刷新频率。
+  optional google.protobuf.Duration refresh_interval = 3 [deprecated = true];
 }

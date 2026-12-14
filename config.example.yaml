@@ -346,8 +346,6 @@ database:
   metrics:
     # 是否禁用 [默认: false]
     disable: false
-    # 刷新间隔 [默认: 15s]
-    refresh_interval: 15s
     # 常量 Labels
     # labels:
     #   env: production

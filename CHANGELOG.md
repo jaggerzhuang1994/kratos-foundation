@@ -4,6 +4,8 @@
 
 ## 计划中
 
+- 废弃 `database.metrics.refresh_interval`，示例不再设置该字段。旧配置保留正时长校验，Prometheus 抓取周期不受该值影响。
+
 - `NewLogBootstrap` 在订阅成功后才发布初始日志策略。初始化失败保留旧策略，已登记的订阅会被取消。
 
 - `gormscope.GetSortKey` 对空模型指针和单个键生成的空字符串返回 `ErrInvalidCursor`。空字符串仍表示首页，字段允许为空时请追加唯一主键。

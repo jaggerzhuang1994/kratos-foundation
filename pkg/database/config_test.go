@@ -8,6 +8,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	foundationconfig "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/config"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -147,6 +148,25 @@ func TestParameterizedQueriesDefaultFollowsEnvironment(t *testing.T) {
 			}
 			if got := template.GetGorm().GetLogger().GetParameterizedQueries(); got != tc.want {
 				t.Fatalf("parameterized_queries default = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLegacyMetricsRefreshInterval(t *testing.T) {
+	for _, interval := range []string{"15s", "0s"} {
+		t.Run(interval, func(t *testing.T) {
+			var cfg config_pb.Database
+			raw := `{"connections":{"default":{"driver":"mysql","dsn":"fixture-dsn"}},"metrics":{"refresh_interval":"` + interval + `"}}`
+			if err := protojson.Unmarshal([]byte(raw), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadConfig(testconfig.New(t, "database", &cfg), map[string]DriverFactory{"mysql": validationStubDriver})
+			if interval == "15s" && err != nil {
+				t.Fatal(err)
+			}
+			if interval == "0s" && (err == nil || !strings.Contains(err.Error(), "refresh interval must be positive")) {
+				t.Fatalf("invalid interval: %v", err)
 			}
 		})
 	}
