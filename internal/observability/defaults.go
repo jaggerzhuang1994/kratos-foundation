@@ -1,4 +1,4 @@
-// Package observability 解析多个领域共用的观测默认值。
+// Package observability 提供多个领域共用的观测默认值和指标注册。
 package observability
 
 import (
