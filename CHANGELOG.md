@@ -4,6 +4,10 @@
 
 ## 计划中
 
+### 新增
+
+- `gormscope.NewCursorScope` 支持固定分隔符并按需自定义游标值数量不符时的错误。已有 `ScopeFromSortKey` 的签名和行为保持不变。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

@@ -164,6 +164,19 @@ if errors.Is(err, gormscope.ErrInvalidCursor) {
 }
 ```
 
+### 兼容旧接口的游标段数错误
+
+如果旧接口需要单独识别游标缺段或多段，可固定分隔符并提供错误工厂。正常翻页、排序和解码仍由同一套逻辑执行。
+
+```go
+var errCursorParts = errors.New("invalid cursor value count")
+var page = gormscope.NewCursorScope("|", func() error { return errCursorParts })
+
+// 查询时使用 db.Scopes(page(cursor, keys))，生成游标仍使用 keys.GetSortKey(model, "|")。
+```
+
+非空游标的值数量与排序键数量不符时才调用工厂，将它返回的错误原样交给 GORM。该错误不会自动包装 `ErrInvalidCursor`。工厂为 nil 或返回 nil 时使用原有错误。校验排序键和解码值失败仍返回 `ErrInvalidCursor`。空排序键忽略游标，空游标只排序。跨请求复用时，工厂应可并发调用。
+
 ## 标识符规则
 
 `QuoteIdentifier` 接受 `column` 或 `table.column`，并使用当前 GORM 方言进行引用。空名称、空组成部分、NUL 字符和超过两段的标识符会被拒绝。

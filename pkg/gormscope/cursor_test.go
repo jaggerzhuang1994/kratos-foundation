@@ -226,6 +226,53 @@ func TestScopeFromSortKeySkipsEmptyKeys(t *testing.T) {
 	}
 }
 
+func TestNewCursorScopeOnlyMapsValueCount(t *testing.T) {
+	t.Parallel()
+
+	db := openTestDB(t)
+	keys := SortKeys{NumberAscSortKey("score"), NumberAscSortKey("id")}
+	legacy := errors.New("legacy cursor value count")
+	calls := 0
+	page := NewCursorScope("||", func() error {
+		calls++
+		return legacy
+	})
+	for _, test := range []struct {
+		name   string
+		cursor string
+		keys   SortKeys
+		want   error
+	}{
+		{"first", "", keys, nil},
+		{"valid", "1||2", keys, nil},
+		{"missing", "1", keys, legacy},
+		{"extra", "1||2||3", keys, legacy},
+		{"decode", "1||bad", keys, ErrInvalidCursor},
+		{"empty keys", "1", nil, nil},
+		{"bad key", "1", SortKeys{nil, nil}, ErrInvalidCursor},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := page(&test.cursor, test.keys)(db.Session(&gorm.Session{DryRun: true}))
+			if test.want == legacy && result.Error != legacy {
+				t.Fatalf("custom error was replaced or wrapped: %v", result.Error)
+			}
+			if !errors.Is(result.Error, test.want) {
+				t.Fatalf("error = %v, want %v", result.Error, test.want)
+			}
+		})
+	}
+	if calls != 2 {
+		t.Fatalf("custom errors = %d, want 2", calls)
+	}
+	cursor := "1"
+	for _, factory := range []func() error{nil, func() error { return nil }} {
+		result := NewCursorScope("|", factory)(&cursor, keys)(db.Session(&gorm.Session{DryRun: true}))
+		if !errors.Is(result.Error, ErrInvalidCursor) {
+			t.Fatalf("fallback error = %v, want ErrInvalidCursor", result.Error)
+		}
+	}
+}
+
 func TestCursorScopesRejectKeyShapeValueCountAndDecodeErrors(t *testing.T) {
 	t.Parallel()
 
