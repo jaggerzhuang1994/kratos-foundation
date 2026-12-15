@@ -4,7 +4,9 @@
 
 ## SQL 日志
 
-借用连接使用 Foundation GORM logger 时，Repo 在独立会话中将普通 SQL 日志从 INFO 转为 DEBUG，避免空轮询刷屏；投递、消费、统计、运维及简单模式迁移均适用。慢查询保留 WARN，失败保留 ERROR，查询来源、Context、参数过滤及 `event=database.gorm.query` 保持原有行为；共享业务连接的日志级别不变。自定义 logger 未提供可选的 `WithDebugQueries() gormlogger.Interface` 方法时，沿用其自身日志策略。
+使用 Foundation GORM logger 时，`Claim` 查询候选任务正常返回零行，即使开启 DEBUG 也不输出 SQL。此规则同时覆盖 `Take` 查无记录和 `SKIP LOCKED` 路径下的空候选查询。空轮询超过慢查询阈值仍记 WARN，数据库错误照常记录。
+
+命中候选任务以及投递、更新、统计、运维和简单模式迁移的普通 SQL 在独立会话中从 INFO 降为 DEBUG。共享连接的业务日志不受影响。自定义 logger 可分别通过 `WithDebugQueries() gormlogger.Interface` 和 `WithQueuePoll() gormlogger.Interface` 提供队列与领取查询的日志策略，未实现时沿用原有策略。
 
 普通 SQL 仍须由 GORM `gorm.logger.level: info` 生成，Foundation 模块策略和对应输出端也须允许 DEBUG 才能看到；`warn` 或 `silent` 不会因队列派生会话而开启普通 SQL。参数过滤、日志字段与对应流程图见 [Database SQL 日志](../../../../pkg/database/README.md#sql-日志来源)。
 

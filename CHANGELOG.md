@@ -7,6 +7,7 @@
 ### 升级风险
 
 - **gRPC 健康检查访问日志。** 服务端 `Health/Check` 正常返回 `SERVING` 时不再输出 DEBUG 访问日志。需要统计探测请求时请使用 `server_framework_requests_code_total`。其他健康状态改为 INFO 并附带 `health.status`，RPC 错误仍按 INFO 记录。
+- **数据库队列空轮询。** 使用 Foundation GORM 日志时，领取任务的查询正常返回零行时不再输出 DEBUG SQL。命中候选任务、慢查询与数据库错误仍按原策略记录。
 
 <!-- changelog:auto:start -->
 ### 提交记录
