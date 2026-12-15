@@ -4,6 +4,10 @@
 
 ## 计划中
 
+### 升级风险
+
+- **gRPC 健康检查访问日志。** 服务端 `Health/Check` 正常返回 `SERVING` 时不再输出 DEBUG 访问日志。需要统计探测请求时请使用 `server_framework_requests_code_total`。其他健康状态改为 INFO 并附带 `health.status`，RPC 错误仍按 INFO 记录。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

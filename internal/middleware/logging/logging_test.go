@@ -24,6 +24,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"google.golang.org/grpc/codes"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -183,7 +184,7 @@ func newTestLogger(t *testing.T) (foundationlog.Logger, string) {
 			Level:   kratoslog.LevelInfo,
 		},
 		File: testlog.FileConfig{
-			OutputConfig: testlog.OutputConfig{Level: kratoslog.LevelInfo},
+			OutputConfig: testlog.OutputConfig{Level: kratoslog.LevelDebug},
 			Path:         path,
 			Rotating:     testlog.RotatingConfig{Disable: true},
 		},
@@ -361,18 +362,27 @@ func (t *testGRPCTransport) Operation() string             { return t.operation 
 func (*testGRPCTransport) RequestHeader() transport.Header { return nil }
 func (*testGRPCTransport) ReplyHeader() transport.Header   { return nil }
 
-func TestServerFrameworkSuccessLogsAtDebug(t *testing.T) {
+func TestFrameworkAccessLogsAtDebug(t *testing.T) {
 	logger, path := newTestLogger(t)
-	server := Server(logger, nil)
+	logger = logger.WithLevel(kratoslog.LevelDebug)
+	const check = healthpb.Health_Check_FullMethodName
+	serving := &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}
 	tests := []struct {
 		name      string
 		operation string
+		client    bool
+		reply     any
 		err       error
-		wantLog   bool
+		wantLevel string
+		wantField string
 	}{
-		{name: "health success", operation: "/grpc.health.v1.Health/Check"},
-		{name: "health failure", operation: "/grpc.health.v1.Health/Check", err: errors.New("not serving"), wantLog: true},
-		{name: "business success", operation: "/wallet_service.WalletService/Get", wantLog: true},
+		{name: "serving", operation: check, reply: serving},
+		{name: "not serving", operation: check, reply: &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_NOT_SERVING}, wantLevel: "INFO", wantField: "health.status=NOT_SERVING"},
+		{name: "unknown status", operation: check, reply: &healthpb.HealthCheckResponse{}, wantLevel: "INFO", wantField: "health.status=UNKNOWN"},
+		{name: "rpc error", operation: check, err: status.Error(codes.NotFound, "unknown service"), wantLevel: "INFO", wantField: "code=404"},
+		{name: "client check", operation: check, client: true, reply: serving, wantLevel: "INFO", wantField: "result=success"},
+		{name: "reflection", operation: "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", wantLevel: "DEBUG"},
+		{name: "business check", operation: "/wallet_service.WalletService/Check", reply: serving, wantLevel: "INFO"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -380,14 +390,28 @@ func TestServerFrameworkSuccessLogsAtDebug(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := transport.NewServerContext(context.Background(), &testGRPCTransport{operation: test.operation})
-			_, _ = server(func(context.Context, any) (any, error) { return nil, test.err })(ctx, nil)
+			tr := &testGRPCTransport{operation: test.operation}
+			ctx, wrap := transport.NewServerContext(t.Context(), tr), Server(logger, nil)
+			if test.client {
+				ctx, wrap = transport.NewClientContext(t.Context(), tr), Client(logger, nil)
+			}
+			reply, err := wrap(func(context.Context, any) (any, error) { return test.reply, test.err })(ctx, nil)
+			if reply != test.reply || err != test.err {
+				t.Fatalf("handler result changed: %v, %v", reply, err)
+			}
 			after, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(string(after[len(before):]), "operation="+test.operation); got != test.wantLog {
-				t.Fatalf("info access log written=%v, want %v: %s", got, test.wantLog, after[len(before):])
+			line := string(after[len(before):])
+			if test.wantLevel == "" {
+				if line != "" {
+					t.Fatalf("unexpected access log: %s", line)
+				}
+				return
+			}
+			if !strings.HasPrefix(line, test.wantLevel+" ") || !strings.Contains(line, "operation="+test.operation) || !strings.Contains(line, test.wantField) {
+				t.Fatalf("want %s access log with %q, got %q", test.wantLevel, test.wantField, line)
 			}
 		})
 	}

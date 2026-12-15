@@ -16,6 +16,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/servicename"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 // Config 是访问日志中间件对应的 protobuf 配置类型。
@@ -95,10 +96,9 @@ func WithClientAttempt(ctx context.Context, number int) (context.Context, func(f
 // 它只把成功的访问摘要降为 Debug，不影响失败日志、指标和链路。
 const BackgroundHeader = "x-foundation-background"
 
-// accessLog 只记录请求结果摘要，不读取请求或响应正文，也不重复输出错误堆栈。
+// accessLog 只记录请求结果摘要，不输出请求或响应正文，也不重复输出错误堆栈。
 // 完整服务端故障由常驻错误边界记录，关闭访问日志不会关闭故障诊断。
-// 服务端框架端点（健康检查、反射等）成功时降为 Debug：注册中心与探针高频轮询会淹没业务日志，失败仍按 Info 输出。
-// 标记为后台周期性调用（request.WithBackground）的请求同样处理：客户端随请求头传给下游，两端成功时都降为 Debug。
+// 服务端 gRPC 健康检查通过时不记录。其他框架端点与后台周期性调用成功时降为 Debug，失败仍按 Info 输出。
 func accessLog(logger log.Logger, client bool) middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
@@ -140,7 +140,15 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				kind = info.Kind()
 			}
 			write := logger.WithContext(ctx).Infow
-			if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
+			if err == nil && !client && kind == transport.KindGRPC && operation == healthpb.Health_Check_FullMethodName {
+				// RPC 正常返回时仍可能未就绪，只有明确的 SERVING 才能省略访问日志。
+				response, _ := reply.(*healthpb.HealthCheckResponse)
+				status := response.GetStatus()
+				if status == healthpb.HealthCheckResponse_SERVING {
+					return reply, nil
+				}
+				write = logger.WithContext(ctx).With("health.status", status.String()).Infow
+			} else if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
 				write = logger.WithContext(ctx).Debugw
 			}
 			attemptNumber := 1
