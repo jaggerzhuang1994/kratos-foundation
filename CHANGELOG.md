@@ -4,6 +4,18 @@
 
 ## 计划中
 
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+- 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.19.1（2026-12-14）
+
+本版减少了两类高频 DEBUG 日志，无需调整配置。下方提交记录中的游标改动已撤回，`gormscope` 与 v2.19.0 一致。
+
 ### 升级风险
 
 - **gRPC 健康检查访问日志。** 服务端 `Health/Check` 正常返回 `SERVING` 时不再输出 DEBUG 访问日志。需要统计探测请求时请使用 `server_framework_requests_code_total`。其他健康状态改为 INFO 并附带 `health.status`，RPC 错误仍按 INFO 记录。
@@ -14,7 +26,22 @@
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
-- 无新增提交
+**新增**
+
+- **gormscope**：支持按旧接口约定返回游标段数错误（`6e78382`）
+
+**修复**
+
+- **queue**：静默数据库队列的正常空轮询 SQL（`ac75067`）
+- **logging**：跳过返回 SERVING 的 gRPC 健康检查访问日志（`5a6b795`）
+
+**文档**
+
+- **changelog**：刷新 v2.19.0 标签对应的提交记录（`c834395`）
+
+**其他**
+
+- **gormscope**：复用现有 ErrInvalidCursor 并撤回 NewCursorScope（`21add09`）
 <!-- changelog:auto:end -->
 
 ## v2.19.0（2026-12-14）
