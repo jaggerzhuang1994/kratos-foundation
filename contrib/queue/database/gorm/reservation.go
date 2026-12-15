@@ -12,6 +12,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // claimCandidates 是 SKIP LOCKED 模式一次读取的候选数；并发 Worker 依次锁定其中未被占用的行。
@@ -126,6 +127,10 @@ func (r *Repo[T]) claimSkipLocked(ctx context.Context, now, until time.Time, tok
 
 // available 只检索可执行状态，避免大量完成/失败历史参与候选扫描；running 仍按租约截止恢复。
 func (r *Repo[T]) available(db *gorm.DB, now time.Time) *gorm.DB {
+	// 只对领取候选行的查询启用空轮询静默，不影响同一事务的更新和其他队列操作。
+	if logger, ok := db.Logger.(interface{ WithQueuePoll() gormlogger.Interface }); ok {
+		db = db.Session(&gorm.Session{Logger: logger.WithQueuePoll()})
+	}
 	return db.Where("status IN ? AND failed = ? AND available_at <= ? AND (reserved_until = 0 OR reserved_until <= ?)", []Status{StatusPending, StatusRunning}, false, timestampFloor(now, r.timestampPrecision), now.UnixMilli())
 }
 

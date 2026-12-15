@@ -85,6 +85,7 @@ type gormLogHandler struct {
 	logger        log.Logger
 	slowThreshold time.Duration
 	debugQueries  bool
+	queuePoll     bool
 	fields        []any
 	groups        []string
 }
@@ -118,6 +119,15 @@ func (logger *gormLogger) WithDebugQueries() gormlogger.Interface {
 	handler := *logger.handler
 	handler.debugQueries = true
 	return newGORMLoggerWithHandler(&handler, logger.config)
+}
+
+// WithQueuePoll 只用于领取候选任务。Take 查无记录与 Pluck 返回零行都表示正常空轮询。
+func (logger *gormLogger) WithQueuePoll() gormlogger.Interface {
+	handler := *logger.handler
+	handler.queuePoll = true
+	config := logger.config
+	config.IgnoreRecordNotFoundError = true
+	return newGORMLoggerWithHandler(&handler, config)
 }
 
 func newGORMLogger(base log.Logger, config *config_pb.GormLogger) gormlogger.Interface {
@@ -164,6 +174,14 @@ func (handler *gormLogHandler) Handle(ctx context.Context, record slog.Record) e
 	fields := append([]any(nil), handler.fields...)
 	fields = appendGORMLogAttributes(fields, handler.groups, attributes, record.Message == "SQL executed")
 	if record.Message == "SQL executed" {
+		// GORM 已将慢查询和错误分到 WARN / ERROR。行数未知时不省略日志。
+		if handler.queuePoll && record.Level == slog.LevelInfo {
+			for i := len(handler.fields); i+1 < len(fields); i += 2 {
+				if fields[i] == "rows" && fields[i+1] == int64(0) {
+					return nil
+				}
+			}
+		}
 		// GORM slog logger 将查询字段放在 trace 组内；输出时展平，便于日志系统直接检索。
 		fields = append([]any{"event", "database.gorm.query"}, fields...)
 		if record.Level == slog.LevelWarn && handler.slowThreshold > 0 {

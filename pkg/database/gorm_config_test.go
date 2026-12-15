@@ -95,13 +95,14 @@ func TestGORMQueueQueriesUseDebugSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Unix(1700000000, 0).UTC()
-			pollCtx := foundationlog.WithKv(ctx, "request.id", "poll-1")
-			if record, err := repo.Claim(pollCtx, now, now.Add(time.Hour), "lease-secret"); err != nil || record != nil {
+			emptyCtx := foundationlog.WithKv(ctx, "request.id", "empty-poll")
+			if record, err := repo.Claim(emptyCtx, now, now.Add(time.Hour), "lease-secret"); err != nil || record != nil {
 				t.Fatalf("empty poll: %+v %v", record, err)
 			}
 			if err := repo.Insert(ctx, &databasequeue.TaskRecord{Task: queue.Task{ID: "task-secret", MessageVersion: "test", AvailableAt: now}}); err != nil {
 				t.Fatal(err)
 			}
+			pollCtx := foundationlog.WithKv(ctx, "request.id", "poll-1")
 			if record, err := repo.Claim(pollCtx, now, now.Add(time.Hour), "lease-secret"); err != nil || record == nil {
 				t.Fatalf("claim task: %+v %v", record, err)
 			}
@@ -119,15 +120,17 @@ func TestGORMQueueQueriesUseDebugSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			content := string(written)
-			var emptyPoll, business, failed bool
+			var claimed, business, failed bool
 			for _, line := range strings.Split(content, "\n") {
 				switch {
+				case strings.Contains(line, "request.id=empty-poll"):
+					t.Errorf("unexpected empty poll log: %s", line)
 				case strings.Contains(line, "request.id=poll-1"):
 					if !strings.HasPrefix(line, "DEBUG ") || !strings.Contains(line, "event=database.gorm.query") || !strings.Contains(line, "sql=") || !strings.Contains(line, "?") {
 						t.Errorf("queue query log = %s", line)
 					}
-					if strings.Contains(line, "rows=0") && strings.Contains(line, "caller=gorm/reservation.go:") {
-						emptyPoll = true
+					if strings.Contains(line, "sql=SELECT") && strings.Contains(line, "rows=1") && strings.Contains(line, "caller=gorm/reservation.go:") {
+						claimed = true
 					}
 				case strings.Contains(line, "request.id=business-1"):
 					business = strings.HasPrefix(line, "INFO ") && strings.Contains(line, "sql=SELECT 1")
@@ -135,11 +138,61 @@ func TestGORMQueueQueriesUseDebugSessions(t *testing.T) {
 					failed = strings.HasPrefix(line, "ERROR ") && strings.Contains(line, "err=")
 				}
 			}
-			if emptyPoll != (minimum == kratoslog.LevelDebug) || !business || !failed {
-				t.Fatalf("poll=%t business=%t failed=%t: %s", emptyPoll, business, failed, content)
+			if claimed != (minimum == kratoslog.LevelDebug) || !business || !failed {
+				t.Fatalf("claimed=%t business=%t failed=%t: %s", claimed, business, failed, content)
 			}
 			if strings.Contains(content, "task-secret") || strings.Contains(content, "lease-secret") {
 				t.Fatalf("query parameters leaked: %s", content)
+			}
+		})
+	}
+}
+
+func TestGORMQueuePollOnlySkipsNormalEmptyResults(t *testing.T) {
+	base, path := newDatabaseFileLogger(t)
+	g := newGORMLogger(base, &config_pb.GormLogger{
+		Level:                     config_pb.GormLogger_INFO.Enum(),
+		SlowThreshold:             durationpb.New(time.Second),
+		IgnoreRecordNotFoundError: proto.Bool(false),
+	}).(*gormLogger)
+	queue := g.WithDebugQueries().(*gormLogger)
+	poll := queue.WithQueuePoll()
+	for _, tc := range []struct {
+		name   string
+		logger gormlogger.Interface
+		rows   int64
+		err    error
+		slow   bool
+		want   string
+	}{
+		{name: "empty pluck", logger: poll},
+		{name: "empty take", logger: poll, err: gorm.ErrRecordNotFound},
+		{name: "slow empty pluck", logger: poll, slow: true, want: "WARN"},
+		{name: "slow empty take", logger: poll, err: gorm.ErrRecordNotFound, slow: true, want: "WARN"},
+		{name: "failed poll", logger: poll, err: errors.New("query failed"), want: "ERROR"},
+		{name: "unknown rows", logger: poll, rows: -1, want: "DEBUG"},
+		{name: "other queue query", logger: queue, want: "DEBUG"},
+		{name: "business query", logger: g, want: "INFO"},
+		{name: "business not found", logger: g, err: gorm.ErrRecordNotFound, want: "ERROR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begin := time.Now()
+			if tc.slow {
+				begin = begin.Add(-2 * time.Second)
+			}
+			tc.logger.Trace(t.Context(), begin, func() (string, int64) { return "SELECT 1", tc.rows }, tc.err)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data[before.Size():])
+			level, _, _ := strings.Cut(line, " ")
+			if level != tc.want {
+				t.Fatalf("want level %q, got %q", tc.want, line)
 			}
 		})
 	}

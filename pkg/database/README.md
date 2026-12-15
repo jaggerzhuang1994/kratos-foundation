@@ -375,7 +375,7 @@ flowchart LR
 
 GORM 上游的日志配置没有 Debug 档：`silent` 不生成 SQL 日志；当前 slog logger 在其他级别均优先记录未忽略的错误（ERROR），没有此类错误时，`slow_threshold` 非零且耗时严格超过阈值则记录慢 SQL（WARN）；只有 `info` 还会生成普通 SQL（INFO）。因此 `error` 级别也可能记录慢 SQL。开发环境或短时排障可使用 `info`；不要为了获得 trace ID 长期开启全量 SQL Info，常规请求关联优先依赖 Trace 与指标。忽略 RecordNotFound 和参数过滤仍由 `gorm.logger` 控制；`colorful` 仅为兼容保留，结构化日志不输出 ANSI 颜色。
 
-[GORM 队列仓储](../../contrib/queue/database/gorm/README.md#sql-日志) 使用 Foundation logger 时，会在复制的独立会话中将普通 SQL 从 INFO 转为 DEBUG，覆盖投递、消费、统计、运维和简单模式迁移。慢查询仍为 WARN，失败仍为 ERROR，`event=database.gorm.query`、caller、Context 和参数过滤保持原有行为；共享连接上的其他业务 SQL 级别不变。自定义 GORM logger 未提供可选的 `WithDebugQueries() gormlogger.Interface` 方法时，Repo 沿用其自身策略。查看普通队列 SQL 仍需 GORM `gorm.logger.level: info` 开启生成，且 Foundation 模块策略及对应输出端允许 DEBUG；派生会话不会恢复 GORM 已关闭的日志。
+[GORM 队列仓储](../../contrib/queue/database/gorm/README.md#sql-日志) 使用 Foundation logger 时，只有领取候选任务的查询会将查无记录视为正常空轮询并省略普通零行 SQL。空轮询慢查询仍记 WARN，数据库错误按原策略记录。其他普通队列 SQL 在独立会话中从 INFO 降为 DEBUG，共享连接上的业务 SQL 级别不变。查看普通队列 SQL 仍需 GORM `gorm.logger.level: info` 开启生成，且 Foundation 模块策略及对应输出端允许 DEBUG。
 
 `parameterized_queries: true` 会保留 SQL 占位符而不记录参数值。未配置时按环境取默认值，与错误堆栈的诊断出口约束一致：`prod` 和未开 `APP_DEBUG` 的 `pre` 默认 `true`，`local`/`dev`/`test` 默认 `false` 以便排查；显式配置始终优先。设为 `false` 时，GORM 可能把实际参数写入 `sql` 字段，应确保其中不包含令牌、密码和个人信息。
 
@@ -392,7 +392,9 @@ flowchart TD
     G --> H
     H --> I[展平 duration/rows/sql/err 并附加 event]
     I --> Q{队列派生 logger 且普通 INFO SQL?}
-    Q -- 是 --> R[将输出级别转为 DEBUG]
+    Q -- 是 --> S{领取候选任务且返回零行?}
+    S -- 是 --> C
+    S -- 否 --> R[将输出级别转为 DEBUG]
     Q -- 否 --> K[规范化 caller 并绑定请求 Context]
     R --> K
     J --> K
