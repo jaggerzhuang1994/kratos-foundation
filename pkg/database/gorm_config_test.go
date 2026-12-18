@@ -97,6 +97,41 @@ func TestGORMRequestDebugModuleAndFingerprint(t *testing.T) {
 	}
 }
 
+func BenchmarkGORMQueryLogPolicy(b *testing.B) {
+	for _, tc := range []struct {
+		name, level string
+		selected    bool
+	}{
+		{"all", "info", false}, {"filtered", "warn", false}, {"selected", "warn", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			base, path := newDatabaseFileLogger(b)
+			if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{Modules: []foundationlog.ModulePolicy{
+				{Module: "database/gorm", Level: &tc.level},
+			}}); err != nil {
+				b.Fatal(err)
+			}
+			g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum(), ParameterizedQueries: proto.Bool(true)})
+			ctx := b.Context()
+			if tc.selected {
+				ctx = request.WithDebug(ctx)
+			}
+			for b.Loop() {
+				g.Trace(ctx, time.Now(), func() (string, int64) { return "SELECT count(*) FROM notifications WHERE user_id = ? AND state = ?", 1 }, nil)
+			}
+			size, err := os.Stat(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				b.Fatal(err)
+			}
+			var bytes int64
+			if size != nil {
+				bytes = size.Size()
+			}
+			b.ReportMetric(float64(bytes)/float64(b.N), "log-B/op")
+		})
+	}
+}
+
 func TestGORMQueueQueriesUseDebugSessions(t *testing.T) {
 	for _, minimum := range []kratoslog.Level{kratoslog.LevelDebug, kratoslog.LevelInfo} {
 		t.Run(minimum.String(), func(t *testing.T) {
