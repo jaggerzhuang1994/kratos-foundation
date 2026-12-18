@@ -415,6 +415,9 @@ func TestExecutionUsesOneTracePerTaskLinkedToProducer(t *testing.T) {
 			if strings.Contains(line, "task.retry=1") {
 				retryLines++
 			}
+			if strings.Count(line, "dispatch.trace.id="+producerTrace.String()) != 1 {
+				t.Fatalf("missing dispatch trace: %s", line)
+			}
 			// 框架日志与业务日志共用本次执行的 trace.id，任务定位字段不重复。
 			if !strings.Contains(line, "trace.id="+handlerTraces[index].String()) || strings.Count(line, "task.id=") != 1 || strings.Count(line, "queue=mail") != 1 {
 				t.Fatalf("task %d log line lacks its trace or duplicates fields: %s", index, line)

@@ -131,6 +131,7 @@ func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				const taskID = "011db826-d143-7890-9123-0123456789ab"
+				const dispatch = "11223344556677889900aabbccddeeff"
 				reserves, writes := 0, 0
 				var taskSpan trace.SpanContext
 				write := func(ctx context.Context, operation string) error {
@@ -148,7 +149,7 @@ func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
 							cancel()
 							return nil, context.Canceled
 						}
-						return &Reservation{Task: &Task{ID: taskID, MessageVersion: "v1"}, Token: "lease", Attempts: 1}, nil
+						return &Reservation{Task: &Task{ID: taskID, MessageVersion: "v1", Headers: map[string]string{"traceparent": "00-" + dispatch + "-1122334455667788-01"}}, Token: "lease", Attempts: 1}, nil
 					},
 					ack:     func(ctx context.Context, _ *Reservation) error { return write(ctx, "ack") },
 					release: func(ctx context.Context, _ *Reservation, _ time.Time) error { return write(ctx, "release") },
@@ -179,6 +180,7 @@ func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
 					for _, field := range []string{
 						"task.id=" + taskID,
 						"operation=" + tc.operation,
+						"dispatch.trace.id=" + dispatch,
 						"trace.id=" + taskSpan.TraceID().String(),
 						"span.id=" + taskSpan.SpanID().String(),
 					} {

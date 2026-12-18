@@ -141,6 +141,8 @@ Start 阻塞运行且实例只能启动一次。进入消费阶段记录一次 `
 
 领取或确认时的存储故障（断连、存储操作超时、主从切换、损坏记录）不退出 Worker：该循环记录 `WARN queue.storage.retrying`（字段 failures、retry_after、error）并累加 `queue_consumer_runtime_failures_total`，按 500ms 起倍增、上限 30s 退避后重试，恢复后记录一次 `INFO queue.storage.recovered`；未确认的任务由租约到期重新领取，不把存储失败当作成功确认。只有 Store 返回不满足契约的领取结果（实现缺陷）时，Worker 记录 `ERROR queue.storage.failed` 并退出，交由应用统一停机。持续的存储故障由 FoundationQueueRuntimeFailure 告警暴露。损坏记录的隔离与修复方式见对应 Store 文档。
 
+有有效投递 Trace 时，任务开始、处理器上下文、重试、失败、结束和写回故障日志均带 `dispatch.trace.id`。用它回查生产者，用 `task.id` 和 `trace.id` 关联各次消费。
+
 任务写回失败时，`queue.storage.retrying`（或仅丢失租约时的 `queue.lease.lost`）带 `task.id`、任务的 `trace.id` 和 `operation=ack|release|fail`。写回失败对应的 `queue.task.execution.finished` 记录 `result=storage_error` 和 `operation`。排空期间写回失败时，`WARN queue.storage.failed` 还会记录任务 ID、操作、trace 和存储错误，任务由租约到期恢复。领取失败仍使用 Worker 上下文。
 
 ```mermaid

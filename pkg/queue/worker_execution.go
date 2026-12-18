@@ -23,6 +23,7 @@ type writebackError struct {
 	operation string
 	taskID    string
 	span      trace.SpanContext
+	dispatch  trace.TraceID
 }
 
 func (e *writebackError) Unwrap() error { return e.error }
@@ -48,6 +49,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	defer span.End()
 	// Handler 内通过 Context 输出的业务日志同样带上任务定位字段；重试的执行另带 task.retry（第几次重试）。
 	spanCtx = foundationlog.WithKv(spanCtx, "queue", w.config.Queue, "task.id", task.ID)
+	if producerSpan.IsValid() {
+		spanCtx = foundationlog.WithKv(spanCtx, "dispatch.trace.id", producerSpan.TraceID().String())
+	}
 	if reservation.Attempts > 1 {
 		spanCtx = foundationlog.WithKv(spanCtx, "task.retry", reservation.Attempts-1)
 	}
@@ -61,11 +65,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		"attempts", reservation.Attempts,
 	)
 	// 每次执行在 Info 记录开始与结束：结束日志带结果与耗时，相当于任务的访问日志；开始日志用于发现卡住未结束的任务。
-	startedFields := []any{"event", "queue.task.execution.started", "msg", "task execution started"}
-	if producerSpan.IsValid() {
-		startedFields = append(startedFields, "dispatch.trace.id", producerSpan.TraceID().String())
-	}
-	logger.Infow(startedFields...)
+	logger.Infow("event", "queue.task.execution.started", "msg", "task execution started")
 	defer func() {
 		if err != nil {
 			err = &writebackError{
@@ -73,6 +73,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 				operation: operation,
 				taskID:    task.ID,
 				span:      span.SpanContext(),
+				dispatch:  producerSpan.TraceID(),
 			}
 			logger = logger.With("operation", operation)
 		}

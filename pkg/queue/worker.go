@@ -393,5 +393,9 @@ func (w *Worker[T]) storageFailureLogger(ctx context.Context, err error) (log.Lo
 
 func (w *Worker[T]) writebackLogger(ctx context.Context, writeback *writebackError) log.Logger {
 	ctx = trace.ContextWithSpanContext(ctx, writeback.span)
-	return w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation)
+	logger := w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation)
+	if writeback.dispatch.IsValid() {
+		logger = logger.With("dispatch.trace.id", writeback.dispatch.String())
+	}
+	return logger
 }
