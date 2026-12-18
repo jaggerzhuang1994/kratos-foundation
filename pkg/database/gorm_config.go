@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,6 +87,7 @@ type gormLogHandler struct {
 	slowThreshold time.Duration
 	debugQueries  bool
 	queuePoll     bool
+	parameterized bool
 	fields        []any
 	groups        []string
 }
@@ -149,6 +151,7 @@ func newGORMLogger(base log.Logger, config *config_pb.GormLogger) gormlogger.Int
 	}
 	handler := &gormLogHandler{
 		logger:        base,
+		parameterized: configValue.ParameterizedQueries,
 		slowThreshold: configValue.SlowThreshold,
 	}
 	// 复用 GORM 对日志级别、慢查询和参数过滤的判定，只在输出边界转换为 Foundation 结构化字段。
@@ -186,6 +189,17 @@ func (handler *gormLogHandler) Handle(ctx context.Context, record slog.Record) e
 		fields = append([]any{"event", "database.gorm.query"}, fields...)
 		if record.Level == slog.LevelWarn && handler.slowThreshold > 0 {
 			fields = append(fields, "slow_threshold", handler.slowThreshold)
+		}
+		if handler.parameterized && record.Level >= slog.LevelWarn {
+			for i := len(fields) - 2; i >= 0; i -= 2 {
+				if fields[i] == "sql" {
+					if sql, ok := fields[i+1].(string); ok && sql != "" {
+						digest := sha256.Sum256([]byte(sql))
+						fields = append(fields, "sql.fingerprint", fmt.Sprintf("%x", digest[:12]))
+					}
+					break
+				}
+			}
 		}
 		level := gormLogLevel(record.Level)
 		// 调用方取消（客户端断开、上游放弃等待）导致的查询中止不是数据库故障，降为 Info；超时与其他错误仍为 Error。

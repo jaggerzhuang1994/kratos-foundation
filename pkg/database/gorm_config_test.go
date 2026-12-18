@@ -19,6 +19,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/protobuf/proto"
@@ -61,6 +62,38 @@ func TestGORMLoggerWritesStructuredQueries(t *testing.T) {
 	}
 	if strings.Contains(content, "[rows:2]") || strings.Contains(content, "msg=") {
 		t.Fatalf("GORM log still contains legacy text formatting: %s", content)
+	}
+}
+
+func TestGORMRequestDebugModuleAndFingerprint(t *testing.T) {
+	base, path := newDatabaseFileLogger(t)
+	if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{Modules: []foundationlog.ModulePolicy{
+		{Module: "database/gorm", Level: proto.String("warn")},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{
+		Level: config_pb.GormLogger_INFO.Enum(), SlowThreshold: durationpb.New(200 * time.Millisecond), ParameterizedQueries: proto.Bool(true),
+	})
+	query := func() (string, int64) { return "SELECT * FROM users WHERE email = ?", 1 }
+	ctx := t.Context()
+	g.Trace(ctx, time.Now(), query, nil)
+	g.Trace(request.WithDebug(ctx), time.Now(), query, nil)
+	g.Trace(ctx, time.Now().Add(-time.Second), query, nil)
+	g.Trace(ctx, time.Now(), query, errors.New("database error"))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "INFO ") || strings.Contains(lines[0], "sql.fingerprint") ||
+		!strings.HasPrefix(lines[1], "WARN ") || !strings.HasPrefix(lines[2], "ERROR ") {
+		t.Fatalf("query levels: %s", data)
+	}
+	_, slow, found := strings.Cut(lines[1], "sql.fingerprint=")
+	_, failed, _ := strings.Cut(lines[2], "sql.fingerprint=")
+	if !found || len(slow) < 24 || !strings.HasPrefix(failed, slow[:24]) {
+		t.Fatalf("fingerprints: %s", data)
 	}
 }
 
