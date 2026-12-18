@@ -2,6 +2,9 @@ package logging
 
 import (
 	"context"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	kratoslog "github.com/go-kratos/kratos/v2/log"
@@ -10,6 +13,7 @@ import (
 	"github.com/go-kratos/kratos/v2/transport/http"
 	"github.com/gorilla/websocket"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
@@ -166,6 +170,9 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					"duration", duration,
 					"msg", "request completed",
 				}
+				if !client && err != nil {
+					fields = appendErrorFields(fields, err, state)
+				}
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
 				}
@@ -192,6 +199,39 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			return reply, err
 		}
 	}
+}
+
+// 只认首帧的 Go 文件名和行号，不把目录、函数名或后续诊断文本写入访问日志。
+var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-9_.-]+\.go:[1-9][0-9]*)(?:\n|$)`)
+
+// 兼容普通字段和业务消息里的 {key} 占位符，忽略带空格、换行等自由文本的键。
+var metadataKey = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]*|\{[a-zA-Z_][a-zA-Z0-9_.-]*\})$`)
+
+// appendErrorFields 只读取与出口状态一致的结构化错误，不展开 cause 或远端原生状态。
+func appendErrorFields(fields []any, err error, state foundationerrors.Status) []any {
+	source := errstatus.Resolve(err).Local
+	if source == nil || int(source.GetCode()) != state.HTTPCode || source.GetReason() != state.Reason {
+		return fields
+	}
+	se := foundationerrors.FromError(source)
+	if se.Metadata["reason_code"] != "" {
+		fields = append(fields, "reason_code", se.ReasonCode())
+	}
+	if frame := firstFrame.FindStringSubmatch(se.Metadata["err_stack"]); frame != nil {
+		fields = append(fields, "error.source", frame[1])
+	}
+	// 同一个键可能同时用于固定提示和用户输入，访问日志只记录键名。
+	keys := []string{}
+	for key := range se.PublicMetadata() {
+		if metadataKey.MatchString(key) {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) > 0 {
+		slices.Sort(keys)
+		fields = append(fields, "error.metadata_keys", strings.Join(keys, ","))
+	}
+	return fields
 }
 
 func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) foundationerrors.Status {

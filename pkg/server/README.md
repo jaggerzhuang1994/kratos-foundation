@@ -652,6 +652,22 @@ flowchart TD
 
 服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要根据已交付的响应或本地错误记录调用结果。详见 [客户端日志](../client/README.md)。
 
+HTTP 和 gRPC 一元请求返回结构化错误时，即使没有 cause，也可以在原访问摘要中定位拒绝位置。例如，两个金额校验都返回 422 时，按部署版本查找 `error.source` 对应的代码行即可区分规则。
+
+```text
+event=server.request.completed transport=http operation=/orders.Order/Create code=422 reason=VALIDATOR reason_code=422 error.source=order.go:52 error.metadata_keys=amount
+```
+
+只有错误的状态码和 reason 与出口一致时才补充以下字段。普通 Go 错误、原生 gRPC 状态和客户端访问日志不增加这些字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `reason_code` | 错误显式携带的非空业务码，格式无效时沿用 `ReasonCode()` 的 HTTP 状态码回退规则。 |
+| `error.source` | 已有 `err_stack` 首帧的 Go 文件名和行号。缺失或无法识别时省略。原有 `caller` 仍指向写日志的中间件。 |
+| `error.metadata_keys` | 公开元数据的字段名，排序后用逗号分隔。仅保留以英文字母或下划线开头、由字母数字和 `_.-` 组成的名称及对应的 `{key}` 占位符。没有符合条件的键时省略。 |
+
+元数据键应使用固定字段名。摘要不记录元数据值、错误消息、目录或完整堆栈，请求 debug 也不会展开这些值。新增字段可用现有的日志字段过滤规则隐藏。
+
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 
 业务通过 Spec 同名替换 `errors`、`recovery` 或 `recovery.traced` 中间件时，应自行承担等价保护。本说明针对默认 HTTP/gRPC unary 请求链。WebSocket 升级错误在本层只记录 `DEBUG event=server.websocket.upgrade.failed`，仍返回给请求错误边界按现有规则处理；普通未分类的握手错误可能被归为 500，业务拒绝应返回明确的结构化 4xx。WebSocket 读循环及异步消息 panic 由连接边界记录一次 `ERROR event=server.websocket.panic.recovered`，包含连接 Context、`transport=websocket`、`path`、`stage`、`panic_type`、`panic`（panic 值）和 `stack`，不记录消息正文。正常断开与停机拒绝不额外告警；超限消息为 Warn，框架无法向调用方返回的关闭失败为 Error。业务回调返回/消费的错误仍由业务处理。

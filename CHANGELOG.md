@@ -4,6 +4,8 @@
 
 ## 计划中
 
+- HTTP 和 gRPC 一元请求的 `server.request.completed` 在结构化错误提供相应信息时附加业务码 `reason_code`、首帧文件名和行号 `error.source`、公开元数据键名 `error.metadata_keys`。无需新增配置，不记录元数据值。依赖固定日志字段集合的采集端需允许这些可选字段。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

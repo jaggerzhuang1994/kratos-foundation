@@ -3,6 +3,7 @@ package logging
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
@@ -227,6 +229,90 @@ func TestAccessLogsOmitBodiesAndErrorDetails(t *testing.T) {
 		if !strings.Contains(line, " duration=") || strings.Contains(line, " kind=") || strings.Contains(line, " latency=") || !strings.Contains(line, "msg=request completed") {
 			t.Fatalf("access log fields = %s", line)
 		}
+	}
+}
+
+func TestServerAccessLogErrorMetadata(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	md := map[string]string{
+		"amount": "raw-input", "ga_code": "secret-otp", "reason_code": "42201",
+		"err_stack": "\nprivate-function\n\t/private-dir/api_project.go:925\nprivate-stack", "http_code": "422", "http_header": "private-header",
+		"http_headers": "private-headers", "http_data": "private-data", "validation_error": "private-validation",
+		"bad\nkey": "private-value", "{accuracy}": "private-accuracy",
+	}
+	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
+	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md).WithCause(errors.New("private-cause"))
+	for _, tc := range []struct {
+		name string
+		tr   transport.Transporter
+		err  error
+	}{
+		{"legacy http", &testHTTPTransport{request: httptest.NewRequest("POST", "/test", nil)}, fmt.Errorf("wrapped: %w", legacy)},
+		{"foundation grpc", &testGRPCTransport{operation: "/test/Call"}, local},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			ctx := transport.NewServerContext(request.WithDebug(t.Context()), tc.tr)
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return "reply", tc.err })
+			if reply, err := handler(ctx, sensitiveRequest{}); reply != "reply" || err != tc.err {
+				t.Fatalf("handler result changed: %v, %v", reply, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data)
+			for _, want := range []string{"code=422 reason=VALIDATOR ", "reason_code=42201", "error.source=api_project.go:925", "error.metadata_keys=amount,ga_code,{accuracy}"} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("missing %q: %s", want, line)
+				}
+			}
+			if strings.Count(line, "event=server.request.completed") != 1 || strings.ContainsAny(strings.TrimSpace(line), "\r\n") {
+				t.Fatalf("expected a single access event: %s", line)
+			}
+			for _, private := range []string{"raw-input", "secret-otp", "private-"} {
+				if strings.Contains(line, private) {
+					t.Fatalf("access log disclosed %q: %s", private, line)
+				}
+			}
+		})
+	}
+}
+
+func TestAccessLogErrorSourceScope(t *testing.T) {
+	local := foundationerrors.New(422, "VALIDATOR", "invalid").WithReasonCode(422).WithErrStack()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		client bool
+		want   string
+	}{
+		{"captured", local, false, "error.source=logging_test.go:"},
+		{"no stack", foundationerrors.New(400, "INVALID", "invalid"), false, ""},
+		{"malformed", local.WithMetadata(map[string]string{"err_stack": "cause\nprivate\n\t/other/secret.go:5"}), false, ""},
+		{"normalized cancellation", foundationerrors.New(503, "DB", "unavailable").WithErrStack().WithCause(context.Canceled), false, ""},
+		{"client", local, true, ""},
+		{"success", nil, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			wrap := Server(logger, nil)
+			if tc.client {
+				wrap = Client(logger, nil)
+			}
+			if _, err := wrap(func(context.Context, any) (any, error) { return nil, tc.err })(t.Context(), nil); err != tc.err {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data)
+			if strings.Contains(line, "error.source=") != (tc.want != "") || !strings.Contains(line, tc.want) ||
+				strings.Contains(line, "error.metadata_keys=") || (tc.client && strings.Contains(line, "reason_code=")) {
+				t.Fatalf("unexpected access fields: %s", line)
+			}
+		})
 	}
 }
 
