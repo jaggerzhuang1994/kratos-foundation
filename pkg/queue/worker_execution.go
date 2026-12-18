@@ -117,20 +117,24 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		interrupted = handlerErr != nil && ctx.Err() != nil
 		cancel()
 	}
-	// cause 是框架可识别的受控分类；错误原文另记 error.detail 并由 ErrorRecorder 持久化。
+	// cause 是框架可识别的受控分类；原文只用于持久化和既有失败回调，不进入日志与追踪。
 	if errors.Is(handlerErr, context.DeadlineExceeded) {
 		cause = "timeout"
 	} else if errors.Is(handlerErr, errHandlerPanic) {
 		cause = "panic"
 		// panic 单独记一条：事件名以 .panic.recovered 结尾，不受日志级别限制并计入 panic 告警；
 		// 随后的重试或失败日志只表达处理结果。
-		logger.Errorw("event", "queue.task.panic.recovered", "msg", "task handler panic recovered", "error.detail", errorMessage(handlerErr))
+		logger.Errorw("event", "queue.task.panic.recovered", "msg", "task handler panic recovered", "error", cause)
 	} else if errors.Is(handlerErr, errMessageDecode) {
 		cause = "decode_error"
 	} else if errors.Is(handlerErr, errMessageValidation) {
 		cause = "validation_error"
 	}
-	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, handlerErr, time.Since(started))
+	var diagnosticErr error
+	if handlerErr != nil {
+		diagnosticErr = errors.New(cause)
+	}
+	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, diagnosticErr, time.Since(started))
 	// 存储操作脱离执行 Context 的取消：排空期间完成或被中止的任务都要在 StorageTimeout 内写回结果。
 	operationCtx, cancel := context.WithTimeout(context.WithoutCancel(spanCtx), w.config.StorageTimeout)
 	defer cancel()
@@ -178,7 +182,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		w.telemetry.RecordFailure(spanCtx, span, w.config.Queue, w.config.Name, failureResult)
 		if err == nil {
 			// logger 已绑定 queue、worker、task.id、task.message_version 与 attempts。
-			logger.Errorw("event", "queue.task.failed", "msg", "task failed", "reason", reason, "error", cause, "error.detail", executionError.Message)
+			logger.Errorw("event", "queue.task.failed", "msg", "task failed", "reason", reason, "error", cause)
 			w.notifyFailure(spanCtx, FailureEvent{Queue: w.config.Queue, FailedTask: FailedTask{Task: task.Clone(), Attempts: reservation.Attempts, Reason: reason, FailedAt: failedAt, LastError: executionError.Message, LastErrorAt: executionError.At}, Cause: cause, MaxAttempts: w.retry.MaxAttempts})
 		}
 	default:
@@ -196,7 +200,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		}
 		if err == nil {
 			w.telemetry.RecordRetry(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts)
-			logger.Warnw("event", "queue.task.retry_scheduled", "msg", "task retry scheduled", "error", cause, "error.detail", executionError.Message, "retry_after", delay)
+			logger.Warnw("event", "queue.task.retry_scheduled", "msg", "task retry scheduled", "error", cause, "retry_after", delay)
 		}
 	}
 	if err != nil {

@@ -36,7 +36,7 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 		{"panic", 1, func(context.Context, *Task) error { panic("handler panic value") }, "release", "retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obs, _ := testObservability(t)
+			obs, exporter := testObservability(t)
 			outcome := ""
 			var at time.Time
 			store := &storeStub{ack: func(context.Context, *Reservation) error { outcome = "ack"; return nil }, release: func(_ context.Context, _ *Reservation, n time.Time) error { outcome = "release"; at = n; return nil }, fail: func(_ context.Context, _ *Reservation, r string, _ time.Time) error { outcome = r; return nil }}
@@ -69,12 +69,17 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 			}
 			if tc.name != "success" {
 				cause := map[string]string{"retry": "handler_error", "exhausted": "handler_error", "crashed repeatedly": "attempts_exhausted", "permanent": "handler_error", "unknown type": "handler_missing", "panic": "panic"}[tc.name]
-				detail := map[string]string{"retry": "temporary", "exhausted": "temporary", "crashed repeatedly": "queue attempts exhausted before execution", "permanent": "permanent queue error: invalid", "unknown type": "permanent queue error: queue task message version is not registered", "panic": "queue handler panicked: handler panic value\ngoroutine"}[tc.name]
-				if !strings.Contains(logs, "error"+cause) || !strings.Contains(logs, "task.message_versionemail") || !strings.Contains(logs, "error.detail"+detail) {
+				if !strings.Contains(logs, "error"+cause) || !strings.Contains(logs, "task.message_versionemail") {
 					t.Fatalf("incomplete failure log: %s", logs)
 				}
-			} else if strings.Contains(logs, "error.detail") {
-				t.Fatalf("success logged an error detail: %s", logs)
+			}
+			if strings.Contains(logs, "error.detail") {
+				t.Fatal("raw error field in queue log")
+			}
+			for _, raw := range []string{"temporary", "handler panic value", "permanent queue error:", "goroutine "} {
+				if strings.Contains(logs, raw) || strings.Contains(fmt.Sprint(exporter.GetSpans()), raw) {
+					t.Fatalf("private detail %q in diagnostics", raw)
+				}
 			}
 			if outcome == "release" && at.Before(before.Add(500*time.Millisecond)) {
 				t.Fatal("retry was not delayed")
