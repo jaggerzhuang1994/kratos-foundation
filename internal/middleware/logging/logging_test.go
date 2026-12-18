@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -342,6 +343,38 @@ func TestAccessLogMetadataDebugModes(t *testing.T) {
 	}
 	if legacy.Metadata["ga_code"] != "private-otp" || local.Metadata["email"] != "private-email" {
 		t.Fatal("logging changed response metadata")
+	}
+}
+
+func TestConcurrentRequestDebugIsolation(t *testing.T) {
+	logger, path := newTestLogger(t)
+	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(map[string]string{"field": "price", "input": "private-value"})
+	handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+	var group sync.WaitGroup
+	for i := range 32 {
+		group.Go(func() {
+			ctx := t.Context()
+			if i%2 == 0 {
+				ctx = request.WithDebug(ctx)
+			}
+			ctx = foundationlog.WithKv(ctx, "selected", i%2 == 0)
+			if _, err := handler(ctx, nil); err != rejected {
+				t.Error("response changed")
+			}
+		})
+	}
+	group.Wait()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "error.metadata=") != 16 || strings.Count(string(data), "server.request.completed") != 32 {
+		t.Fatal("unexpected diagnostic count")
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.Contains(line, "private-value") || strings.Contains(line, "selected=true") != strings.Contains(line, "price") {
+			t.Fatalf("diagnostic escaped request: %s", line)
+		}
 	}
 }
 
