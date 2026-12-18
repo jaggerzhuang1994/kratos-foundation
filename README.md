@@ -184,7 +184,7 @@ return errors.New(http.StatusConflict, "ORDER_PAID", "order already paid").WithC
 ```
 
 日志事件统一为 `<领域>.<对象>.<动作>`，字段约定见 [pkg/log](pkg/log/README.md)。错误的 `err_stack` 只在 local/dev/test（pre 需 `APP_DEBUG=true`）返回给调用方，生产环境只写服务端日志。
-排查同一错误码对应的不同拒绝条件时，可在 [服务端访问摘要](pkg/server/README.md#请求错误边界与安全日志) 中查看 `reason_code`、`error.source` 和 `error.metadata_keys`。
+排查同一错误码对应的不同拒绝条件时，可在 [服务端访问摘要](pkg/server/README.md#请求错误边界与安全日志) 中查看 `reason_code`、`error.source` 和 `error.metadata_keys`。开启 DEBUG 或请求调试后可查看脱敏的 `error.metadata`。
 
 ## 部署与监控
 

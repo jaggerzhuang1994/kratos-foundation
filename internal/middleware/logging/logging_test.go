@@ -252,7 +252,7 @@ func TestServerAccessLogErrorMetadata(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, path := newTestLogger(t)
-			ctx := transport.NewServerContext(request.WithDebug(t.Context()), tc.tr)
+			ctx := transport.NewServerContext(t.Context(), tc.tr)
 			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return "reply", tc.err })
 			if reply, err := handler(ctx, sensitiveRequest{}); reply != "reply" || err != tc.err {
 				t.Fatalf("handler result changed: %v, %v", reply, err)
@@ -276,6 +276,95 @@ func TestServerAccessLogErrorMetadata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAccessLogMetadataDebugModes(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	const hint = "use plain decimal notation without redundant zeros"
+	md := map[string]string{
+		"amount": hint, "field": "price", "reason_code": "422",
+		"err_stack": "private-stack", "http_headers": "private-headers",
+		"ga_code": "private-otp", "email": "private-email", "accessToken": "private-token",
+		"password": "private-password", "bad\nkey": "private-key",
+	}
+	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
+	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
+	for _, tc := range []struct {
+		name                string
+		debug, requestDebug bool
+		err                 error
+		wantEvent           string
+	}{
+		{"info", false, false, legacy, ""},
+		{"debug", true, false, fmt.Errorf("wrapped: %w", legacy), "server.request.diagnosed"},
+		{"request debug", false, true, local, "server.request.completed"},
+		{"both", true, true, legacy, "server.request.completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			if tc.debug {
+				logger = logger.WithLevel(kratoslog.LevelDebug)
+			}
+			ctx := transport.NewServerContext(t.Context(), &testGRPCTransport{operation: "/orders/Create"})
+			if tc.requestDebug {
+				ctx = request.WithDebug(ctx)
+			}
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
+			if _, err := handler(ctx, sensitiveRequest{}); err != tc.err {
+				t.Fatalf("handler error changed: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := string(data)
+			if strings.Contains(logs, "private-") || strings.Count(logs, "event=server.request.completed") != 1 {
+				t.Fatalf("sensitive data or duplicate summary: %s", logs)
+			}
+			if tc.wantEvent == "" {
+				if strings.Contains(logs, "error.metadata=") || strings.Contains(logs, hint) {
+					t.Fatalf("ordinary info contains detail: %s", logs)
+				}
+				return
+			}
+			if strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, hint) != 1 {
+				t.Fatalf("expected detail exactly once: %s", logs)
+			}
+			for line := range strings.SplitSeq(logs, "\n") {
+				if strings.Contains(line, hint) && (!strings.Contains(line, "event="+tc.wantEvent) ||
+					!strings.Contains(line, "operation=/orders/Create") || !strings.Contains(line, `"field":"price"`) ||
+					!tc.requestDebug && !strings.HasPrefix(line, "DEBUG ")) {
+					t.Fatalf("unexpected diagnostic: %s", line)
+				}
+			}
+		})
+	}
+	if legacy.Metadata["ga_code"] != "private-otp" || local.Metadata["email"] != "private-email" {
+		t.Fatal("logging changed response metadata")
+	}
+}
+
+func TestRequestDebugMasksRejectedInputAndHonorsFilters(t *testing.T) {
+	logger, path := newTestLogger(t)
+	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(map[string]string{
+		"amount": "raw-input", "rule": "positive\namount",
+	}).WithCause(errors.New("parse failed"))
+	for _, l := range []foundationlog.Logger{logger, logger.WithFilterKeys("error.metadata")} {
+		handler := Server(l, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+		if _, err := handler(request.WithDebug(t.Context()), nil); err != rejected {
+			t.Fatalf("handler error changed: %v", err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(data)
+	if strings.Contains(logs, "raw-input") || strings.Contains(logs, "parse failed") ||
+		strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, "event=server.request.completed") != 2 ||
+		!strings.Contains(logs, `"amount":"[redacted]","rule":"positive\namount"`) {
+		t.Fatalf("unexpected filtered diagnostics: %s", logs)
 	}
 }
 

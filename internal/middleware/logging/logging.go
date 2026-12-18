@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -143,7 +144,8 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				operation = info.Operation()
 				kind = info.Kind()
 			}
-			write := logger.WithContext(ctx).Infow
+			requestLog := logger.WithContext(ctx)
+			write := requestLog.Infow
 			if err == nil && !client && kind == transport.KindGRPC && operation == healthpb.Health_Check_FullMethodName {
 				// RPC 正常返回时仍可能未就绪，只有明确的 SERVING 才能省略访问日志。
 				response, _ := reply.(*healthpb.HealthCheckResponse)
@@ -151,9 +153,9 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				if status == healthpb.HealthCheckResponse_SERVING {
 					return reply, nil
 				}
-				write = logger.WithContext(ctx).With("health.status", status.String()).Infow
+				write = requestLog.With("health.status", status.String()).Infow
 			} else if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
-				write = logger.WithContext(ctx).Debugw
+				write = requestLog.Debugw
 			}
 			attemptNumber := 1
 			if attempt != nil {
@@ -171,7 +173,17 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					"msg", "request completed",
 				}
 				if !client && err != nil {
-					fields = appendErrorFields(fields, err, state)
+					var detail log.Valuer
+					fields, detail = appendErrorFields(fields, err, state)
+					// 请求调试沿用原摘要。普通请求由 DEBUG 事件遵守模块和各输出端的级别限制。
+					if detail != nil && request.IsDebug(ctx) {
+						fields = append(fields, "error.metadata", log.DebugOnly(detail))
+					} else if detail != nil {
+						requestLog.Debugw("event", "server.request.diagnosed",
+							"transport", kind.String(), "operation", operation,
+							"code", state.HTTPCode, "reason", state.Reason,
+							"error.metadata", log.DebugOnly(detail), "msg", "request error metadata")
+					}
 				}
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
@@ -207,11 +219,14 @@ var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-
 // 兼容普通字段和业务消息里的 {key} 占位符，忽略带空格、换行等自由文本的键。
 var metadataKey = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]*|\{[a-zA-Z_][a-zA-Z0-9_.-]*\})$`)
 
-// appendErrorFields 只读取与出口状态一致的结构化错误，不展开 cause 或远端原生状态。
-func appendErrorFields(fields []any, err error, state foundationerrors.Status) []any {
+// 公开响应可能包含用户自己的凭据和联系方式，调试日志同样隐藏这些值。
+var sensitiveMetadataKey = regexp.MustCompile(`pass(word|wd|phrase|port)|pwd|secret|token|auth|cookie|key|sign|session|credential|mnemonic|seed|otp|code|pin|phone|mobile|email|identity|id[_.-]?(card|number)|name|address`)
+
+// appendErrorFields 只读取与出口状态一致的结构化错误，明细延迟到调试日志实际求值时编码。
+func appendErrorFields(fields []any, err error, state foundationerrors.Status) ([]any, log.Valuer) {
 	source := errstatus.Resolve(err).Local
 	if source == nil || int(source.GetCode()) != state.HTTPCode || source.GetReason() != state.Reason {
-		return fields
+		return fields, nil
 	}
 	se := foundationerrors.FromError(source)
 	if se.Metadata["reason_code"] != "" {
@@ -220,18 +235,34 @@ func appendErrorFields(fields []any, err error, state foundationerrors.Status) [
 	if frame := firstFrame.FindStringSubmatch(se.Metadata["err_stack"]); frame != nil {
 		fields = append(fields, "error.source", frame[1])
 	}
-	// 同一个键可能同时用于固定提示和用户输入，访问日志只记录键名。
+	// PublicMetadata 返回独立副本，过滤调试字段不会改变响应。
+	md := se.PublicMetadata()
 	keys := []string{}
-	for key := range se.PublicMetadata() {
-		if metadataKey.MatchString(key) {
-			keys = append(keys, key)
+	for key := range md {
+		if !metadataKey.MatchString(key) {
+			delete(md, key)
+			continue
 		}
+		keys = append(keys, key)
 	}
-	if len(keys) > 0 {
-		slices.Sort(keys)
-		fields = append(fields, "error.metadata_keys", strings.Join(keys, ","))
+	if len(keys) == 0 {
+		return fields, nil
 	}
-	return fields
+	slices.Sort(keys)
+	fields = append(fields, "error.metadata_keys", strings.Join(keys, ","))
+	return fields, func(context.Context) any {
+		// 校验失败时，解析错误常在同名字段中回填原始输入。
+		hasCause := foundationerrors.LocalRejectionCause(source, source.GetCode()) != nil
+		for key := range md {
+			name := strings.ToLower(strings.Trim(key, "{}"))
+			if sensitiveMetadataKey.MatchString(name) || (hasCause && (name == "amount" || name == "detail")) {
+				md[key] = "[redacted]"
+			}
+		}
+		// 字符串映射可直接编码，换行等控制字符由 JSON 转义。
+		data, _ := json.Marshal(md)
+		return string(data)
+	}
 }
 
 func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) foundationerrors.Status {
