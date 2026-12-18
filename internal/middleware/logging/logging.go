@@ -219,8 +219,29 @@ var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-
 // 兼容普通字段和业务消息里的 {key} 占位符，忽略带空格、换行等自由文本的键。
 var metadataKey = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]*|\{[a-zA-Z_][a-zA-Z0-9_.-]*\})$`)
 
-// 公开响应可能包含用户自己的凭据和联系方式，调试日志同样隐藏这些值。
-var sensitiveMetadataKey = regexp.MustCompile(`pass(word|wd|phrase|port)|pwd|secret|token|auth|cookie|key|sign|session|credential|mnemonic|seed|otp|code|pin|phone|mobile|email|identity|id[_.-]?(card|number)|name|address`)
+const (
+	maxMetadataKeys     = 16
+	maxMetadataKeyBytes = 64
+)
+
+// 公开响应可能回显输入。只放行已知的固定校验文案，不根据字符集推断任意输入安全。
+func diagnosticValue(key, value string) string {
+	switch key {
+	case "amount":
+		if value == "use plain decimal notation without redundant zeros" {
+			return value
+		}
+	case "field":
+		if value == "amount" || value == "price" {
+			return value
+		}
+	case "rule":
+		if value == "positive" || value == "required" {
+			return value
+		}
+	}
+	return "[redacted]"
+}
 
 // appendErrorFields 只读取与出口状态一致的结构化错误，明细延迟到调试日志实际求值时编码。
 func appendErrorFields(fields []any, err error, state foundationerrors.Status) ([]any, log.Valuer) {
@@ -239,8 +260,7 @@ func appendErrorFields(fields []any, err error, state foundationerrors.Status) (
 	md := se.PublicMetadata()
 	keys := []string{}
 	for key := range md {
-		if !metadataKey.MatchString(key) {
-			delete(md, key)
+		if len(key) > maxMetadataKeyBytes || !metadataKey.MatchString(key) {
 			continue
 		}
 		keys = append(keys, key)
@@ -249,18 +269,17 @@ func appendErrorFields(fields []any, err error, state foundationerrors.Status) (
 		return fields, nil
 	}
 	slices.Sort(keys)
+	if len(keys) > maxMetadataKeys {
+		keys = keys[:maxMetadataKeys]
+		fields = append(fields, "error.metadata_truncated", true)
+	}
 	fields = append(fields, "error.metadata_keys", strings.Join(keys, ","))
 	return fields, func(context.Context) any {
-		// 校验失败时，解析错误常在同名字段中回填原始输入。
-		hasCause := foundationerrors.LocalRejectionCause(source, source.GetCode()) != nil
-		for key := range md {
-			name := strings.ToLower(strings.Trim(key, "{}"))
-			if sensitiveMetadataKey.MatchString(name) || (hasCause && (name == "amount" || name == "detail")) {
-				md[key] = "[redacted]"
-			}
+		details := make(map[string]string, len(keys))
+		for _, key := range keys {
+			details[key] = diagnosticValue(key, md[key])
 		}
-		// 字符串映射可直接编码，换行等控制字符由 JSON 转义。
-		data, _ := json.Marshal(md)
+		data, _ := json.Marshal(details)
 		return string(data)
 	}
 }

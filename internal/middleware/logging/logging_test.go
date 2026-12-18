@@ -286,7 +286,7 @@ func TestAccessLogMetadataDebugModes(t *testing.T) {
 		"amount": hint, "field": "price", "reason_code": "422",
 		"err_stack": "private-stack", "http_headers": "private-headers",
 		"ga_code": "private-otp", "email": "private-email", "accessToken": "private-token",
-		"password": "private-password", "bad\nkey": "private-key",
+		"custom": "private-input", "password": "private-password", "bad\nkey": "private-key",
 	}
 	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
 	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
@@ -363,8 +363,31 @@ func TestRequestDebugMasksRejectedInputAndHonorsFilters(t *testing.T) {
 	logs := string(data)
 	if strings.Contains(logs, "raw-input") || strings.Contains(logs, "parse failed") ||
 		strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, "event=server.request.completed") != 2 ||
-		!strings.Contains(logs, `"amount":"[redacted]","rule":"positive\namount"`) {
+		!strings.Contains(logs, `"amount":"[redacted]","rule":"[redacted]"`) {
 		t.Fatalf("unexpected filtered diagnostics: %s", logs)
+	}
+}
+
+func TestDiagnosticMetadataBounds(t *testing.T) {
+	md := map[string]string{"amount": strings.Repeat("private-", 1024), strings.Repeat("x", 65): "private-key"}
+	for i := range 30 {
+		md[fmt.Sprintf("custom%02d", i)] = "private-value"
+	}
+	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(md)
+	logger, path := newTestLogger(t)
+	handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+	if _, err := handler(request.WithDebug(t.Context()), nil); err != rejected {
+		t.Fatal("response changed")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(data)
+	if !strings.Contains(line, "error.metadata_truncated=true") || strings.Contains(line, "private-") ||
+		strings.Contains(line, "custom15") || strings.Count(line, "[redacted]") != 16 ||
+		len(rejected.Metadata["amount"]) != 8192 || rejected.Metadata["custom29"] != "private-value" {
+		t.Fatalf("unexpected bounded metadata: %s", line)
 	}
 }
 

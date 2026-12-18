@@ -673,9 +673,9 @@ event=server.request.completed transport=http operation=/orders.Order/Create cod
 | 未开启请求调试，服务端和输出端均允许 DEBUG | 单独的 `DEBUG event=server.request.diagnosed`，可按 `trace.id` 关联访问摘要。 |
 | 当前请求启用了 request-debug，包括同时开启 DEBUG | 在该请求的 `INFO event=server.request.completed` 上展开一次。无需让输出端接收 DEBUG，但仍须允许 INFO。 |
 
-例如，金额格式校验可显示 `error.metadata={"amount":"use plain decimal notation without redundant zeros"}`。带本地 cause 时，`amount` 和 `detail` 可能包含解析输入，值以 `[redacted]` 代替。常见凭据、验证码和联系方式等键名命中脱敏规则时也会隐藏值。框架私有字段、错误消息及完整堆栈均不进入访问明细。
+例如，金额格式校验可显示 `error.metadata={"amount":"use plain decimal notation without redundant zeros"}`。仅允许已核对的固定键值组合，其他值统一记为 `[redacted]`。键名最多 64 字节，按字典序最多记录 16 项，超出项数标记 `error.metadata_truncated=true`。框架私有字段、错误消息及完整堆栈均不进入访问明细。
 
-键名匹配无法识别任意业务字段中的敏感内容。请使用固定键名，避免将秘密或用户输入原文放入元数据。现有 `filter_keys` 可用 `error.metadata` 隐藏整项明细，过滤器不递归解析 JSON。公网入口应清理外部传入的调试标记，鉴权后再按需设置。
+键名本身也会出现在日志中。请使用固定键名，避免将秘密或用户输入原文放入元数据。现有 `filter_keys` 可用 `error.metadata` 隐藏整项明细，过滤器不递归解析 JSON。公网入口应清理外部传入的调试标记，鉴权后再按需设置。
 
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 
