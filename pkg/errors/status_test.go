@@ -48,6 +48,40 @@ func TestGRPCStatusSelection(t *testing.T) {
 	}
 }
 
+func TestResolveServerStatus(t *testing.T) {
+	local := New(504, "DEADLINE_EXCEEDED", "timeout").WithReasonCode(50401)
+	native := status.Error(codes.Unavailable, "upstream")
+	for _, tc := range []struct {
+		name       string
+		err        error
+		code       int
+		reasonCode int
+	}{
+		{"success", nil, 200, 0},
+		{"plain", errors.New("internal"), 500, 0},
+		{"local", errors.Join(native, local), 504, 50401},
+		{"changed status", New(503, "BUSY", "busy").WithCause(context.DeadlineExceeded), 504, 0},
+		{"same status", local.WithCause(context.DeadlineExceeded), 504, 504},
+		{"native", native, 500, 0},
+	} {
+		for _, kind := range []transport.Kind{transport.KindHTTP, transport.KindGRPC} {
+			t.Run(tc.name+"/"+kind.String(), func(t *testing.T) {
+				state, se := ResolveServerStatus(tc.err, kind)
+				if state.HTTPCode != tc.code || (se != nil) != (tc.reasonCode != 0) {
+					t.Fatalf("unexpected status %+v, error %v", state, se)
+				}
+				if se != nil && (se.Reason != state.Reason || se.ReasonCode() != tc.reasonCode) {
+					t.Fatalf("unexpected normalized error %v", se)
+				}
+			})
+		}
+	}
+	state, se := ResolveServerStatus(ForwardGRPCStatus(native), transport.KindGRPC)
+	if state.GRPCCode != codes.Unavailable || state.HTTPCode != 503 || se != nil {
+		t.Fatalf("unexpected forwarded status %+v, error %v", state, se)
+	}
+}
+
 func TestClientStatusUsesProtocolEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

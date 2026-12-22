@@ -94,6 +94,7 @@ func fromGRPCStatus(gs *status.Status) (*Error, bool) {
 			ret.Reason = d.Reason
 			ret.Code = restoreUnknownHTTPCode(gs.Code(), d.Metadata, ret.Code)
 			ret = ret.WithMetadata(d.Metadata)
+			ret.receivedGRPCStack = d.Metadata[mdErrStackKey] != ""
 			// 保留远端堆栈供内部日志和后续转发，仅清除响应头。
 			delete(ret.Metadata, mdHTTPHeadersKey)
 			delete(ret.Metadata, mdLegacyHTTPHeaderKey)

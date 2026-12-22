@@ -4,6 +4,18 @@
 
 ## 计划中
 
+- 升级风险：队列重试、失败和 panic 日志移除 `error.detail`，执行追踪中的异常只记录受控分类。请按 `error`、`reason` 和 `task.id` 排查。持久化原文和失败回调保持不变。
+
+- 修复队列误用 Worker 启动 Span 作为投递方的问题。追踪异常区分停机中止 `stopped`、续租丢失取消 `canceled` 与业务处理错误。
+
+- 新增 `errors.ResolveServerStatus`，同时读取服务端状态与对应的归一化结构化错误。`(*errors.Error).SourceLocation()` 省略框架识别的远端栈、超长文件名和行号。
+
+- 修复 GORM `Scan` 绕过参数化日志配置的问题。开启参数化的连接在 `Scan` 日志中保留占位符，显式关闭时保持原行为。
+
+- 队列任务存在有效投递链路时，执行、业务、重试、终态和写回故障日志均附带 `dispatch.trace.id`，不改变任务独立 Trace。
+
+- HTTP 和 gRPC 一元请求的 `server.request.completed` 在结构化错误提供相应信息时附加业务码 `reason_code`、首帧文件名和行号 `error.source`、公开元数据键名 `error.metadata_keys`。包括调试在内的所有级别都不展开公开元数据的值。请避免用敏感信息作键名，可用 `filter_keys` 的 `error.metadata*` 规则隐藏键名和截断标记。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

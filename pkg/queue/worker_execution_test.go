@@ -16,6 +16,7 @@ import (
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -36,7 +37,7 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 		{"panic", 1, func(context.Context, *Task) error { panic("handler panic value") }, "release", "retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obs, _ := testObservability(t)
+			obs, exporter := testObservability(t)
 			outcome := ""
 			var at time.Time
 			store := &storeStub{ack: func(context.Context, *Reservation) error { outcome = "ack"; return nil }, release: func(_ context.Context, _ *Reservation, n time.Time) error { outcome = "release"; at = n; return nil }, fail: func(_ context.Context, _ *Reservation, r string, _ time.Time) error { outcome = r; return nil }}
@@ -69,12 +70,18 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 			}
 			if tc.name != "success" {
 				cause := map[string]string{"retry": "handler_error", "exhausted": "handler_error", "crashed repeatedly": "attempts_exhausted", "permanent": "handler_error", "unknown type": "handler_missing", "panic": "panic"}[tc.name]
-				detail := map[string]string{"retry": "temporary", "exhausted": "temporary", "crashed repeatedly": "queue attempts exhausted before execution", "permanent": "permanent queue error: invalid", "unknown type": "permanent queue error: queue task message version is not registered", "panic": "queue handler panicked: handler panic value\ngoroutine"}[tc.name]
-				if !strings.Contains(logs, "error"+cause) || !strings.Contains(logs, "task.message_versionemail") || !strings.Contains(logs, "error.detail"+detail) {
+				if !strings.Contains(logs, "error"+cause) || !strings.Contains(logs, "task.message_versionemail") {
 					t.Fatalf("incomplete failure log: %s", logs)
 				}
-			} else if strings.Contains(logs, "error.detail") {
-				t.Fatalf("success logged an error detail: %s", logs)
+				assertAttemptException(t, exporter, cause)
+			}
+			if strings.Contains(logs, "error.detail") {
+				t.Fatal("raw error field in queue log")
+			}
+			for _, raw := range []string{"temporary", "handler panic value", "permanent queue error:", "goroutine "} {
+				if strings.Contains(logs, raw) || strings.Contains(fmt.Sprint(exporter.GetSpans()), raw) {
+					t.Fatalf("private detail %q in diagnostics", raw)
+				}
 			}
 			if outcome == "release" && at.Before(before.Add(500*time.Millisecond)) {
 				t.Fatal("retry was not delayed")
@@ -83,9 +90,32 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 	}
 }
 
+func assertAttemptException(t *testing.T, exporter *tracetest.InMemoryExporter, want string) {
+	t.Helper()
+	var messages []string
+	for _, span := range exporter.GetSpans() {
+		if span.Name != "queue.execute" {
+			continue
+		}
+		for _, event := range span.Events {
+			if event.Name != "exception" {
+				continue
+			}
+			for _, attr := range event.Attributes {
+				if attr.Key == "exception.message" {
+					messages = append(messages, attr.Value.AsString())
+				}
+			}
+		}
+	}
+	if len(messages) != 1 || messages[0] != want {
+		t.Fatalf("attempt exceptions = %q, want only %q", messages, want)
+	}
+}
+
 func TestExecutionTimeoutAndCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		obs, _ := testObservability(t)
+		obs, exporter := testObservability(t)
 		released := false
 		store := &storeStub{release: func(context.Context, *Reservation, time.Time) error { released = true; return nil }}
 		worker, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail", Timeout: time.Second}, store, map[string]taskHandler{"email": func(ctx context.Context, _ *Task) error { <-ctx.Done(); return nil }}, obs)
@@ -96,6 +126,8 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if err = worker.execute(context.Background(), r, time.Now()); err != nil || !released {
 			t.Fatalf("timeout %v released=%v", err, released)
 		}
+		assertAttemptException(t, exporter, "timeout")
+		exporter.Reset()
 		// 执行 Context 被取消（停机中止）时立即释放，不按失败退避。
 		var releasedAt time.Time
 		store.release = func(_ context.Context, _ *Reservation, at time.Time) error {
@@ -112,6 +144,7 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if !strings.Contains(logs, "resultstopped") || !strings.Contains(logs, "duration") {
 			t.Fatalf("canceled lifecycle log: %s", logs)
 		}
+		assertAttemptException(t, exporter, "stopped")
 		if err = worker.execute(context.Background(), &Reservation{}, time.Now()); err == nil {
 			t.Fatal("accepted invalid reservation")
 		}
@@ -173,6 +206,10 @@ func TestFailureNotificationAfterArchive(t *testing.T) {
 				wantCause := "decode_error"
 				if tc.attempt == 3 {
 					wantCause = "handler_error"
+					// 普通 Store 不持久化原文，回调仍能读取本次执行的快照。
+					if event.LastError != "temporary" || !event.LastErrorAt.Equal(event.FailedAt) {
+						t.Errorf("failure snapshot without ErrorRecorder: %+v", event)
+					}
 				}
 				if tc.attempt == 4 {
 					wantCause = "attempts_exhausted"
@@ -195,6 +232,9 @@ func TestFailureNotificationAfterArchive(t *testing.T) {
 				t.Fatalf("err=%v notified=%v archived=%v task=%s", err, notified, archived, r.Task.ID)
 			}
 			logs := strings.Join(obs.Logger.(*testLog).events, "\n")
+			if strings.Contains(logs, "temporary") {
+				t.Fatalf("handler error exposed in execution logs: %s", logs)
+			}
 			wantReason := "reasonerror"
 			if tc.callbackPanic {
 				wantReason = "reasonpanic"
@@ -414,6 +454,9 @@ func TestExecutionUsesOneTracePerTaskLinkedToProducer(t *testing.T) {
 			lines++
 			if strings.Contains(line, "task.retry=1") {
 				retryLines++
+			}
+			if strings.Count(line, "dispatch.trace.id="+producerTrace.String()) != 1 {
+				t.Fatalf("missing dispatch trace: %s", line)
 			}
 			// 框架日志与业务日志共用本次执行的 trace.id，任务定位字段不重复。
 			if !strings.Contains(line, "trace.id="+handlerTraces[index].String()) || strings.Count(line, "task.id=") != 1 || strings.Count(line, "queue=mail") != 1 {

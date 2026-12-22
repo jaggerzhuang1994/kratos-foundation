@@ -54,8 +54,8 @@ type FailedTask struct {
 	Reason string
 	// FailedAt 是最终失败归档时间。
 	FailedAt time.Time
-	// LastError 是最近一次执行失败的错误原文，最多 MaxErrorMessageBytes 字节；
-	// 后端不支持 ErrorRecorder 或从未记录时为空。
+	// LastError 是最近一次执行失败的错误原文，最多 MaxErrorMessageBytes 字节。
+	// Store.Failed 查询未持久化的错误时此字段为空。OnFailed 回调直接使用本次执行的错误快照。
 	LastError string
 	// LastErrorAt 是 LastError 的记录时间；未记录时为零值。
 	LastErrorAt time.Time
@@ -74,7 +74,8 @@ type ExecutionError struct {
 
 // ErrorRecorder 是 Store 的可选能力：在释放重试或失败归档的同一次状态写入中保存本次执行错误，
 // 下一次失败覆盖上一次，确认成功与人工 Retry 不清除。所有权校验与 Release/Fail 相同。
-// Store 未实现时 Worker 退回 Release/Fail，错误只出现在日志中。
+// Store 未实现时 Worker 退回 Release/Fail，不持久化错误原文。执行日志仅保留分类。
+// 最终失败归档成功后，已配置的 OnFailed 回调仍可读取本次 LastError。
 type ErrorRecorder interface {
 	// ReleaseWithError 等同 Release，并保存本次执行错误。
 	ReleaseWithError(ctx context.Context, reservation *Reservation, availableAt time.Time, executionError ExecutionError) error

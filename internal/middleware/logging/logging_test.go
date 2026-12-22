@@ -3,6 +3,7 @@ package logging
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
@@ -23,6 +25,7 @@ import (
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -230,6 +233,241 @@ func TestAccessLogsOmitBodiesAndErrorDetails(t *testing.T) {
 	}
 }
 
+func TestServerAccessLogErrorMetadata(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	md := map[string]string{
+		"field": "raw-input", "input": "private-input", "reason_code": "42201",
+		"err_stack": "\nprivate-function\n\t/private-dir/handler.go:42\nprivate-stack", "http_code": "422", "http_header": "private-header",
+		"http_headers": "private-headers", "http_data": "private-data", "validation_error": "private-validation",
+		"bad\nkey": "private-value", "{limit}": "private-accuracy",
+	}
+	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
+	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md).WithCause(errors.New("private-cause"))
+	for _, tc := range []struct {
+		name string
+		tr   transport.Transporter
+		err  error
+	}{
+		{"legacy http", &testHTTPTransport{request: httptest.NewRequest("POST", "/test", nil)}, fmt.Errorf("wrapped: %w", legacy)},
+		{"foundation grpc", &testGRPCTransport{operation: "/test/Call"}, local},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			ctx := transport.NewServerContext(t.Context(), tc.tr)
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return "reply", tc.err })
+			if reply, err := handler(ctx, sensitiveRequest{}); reply != "reply" || err != tc.err {
+				t.Fatalf("handler result changed: %v, %v", reply, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data)
+			for _, want := range []string{"code=422 reason=VALIDATOR ", "reason_code=42201", "error.source=handler.go:42", "error.metadata_keys=field,input,{limit}"} {
+				if !strings.Contains(line, want) {
+					t.Fatalf("missing %q: %s", want, line)
+				}
+			}
+			if strings.Count(line, "event=server.request.completed") != 1 || strings.ContainsAny(strings.TrimSpace(line), "\r\n") {
+				t.Fatalf("expected a single access event: %s", line)
+			}
+			for _, private := range []string{"raw-input", "private-"} {
+				if strings.Contains(line, private) {
+					t.Fatalf("access log disclosed %q: %s", private, line)
+				}
+			}
+		})
+	}
+}
+
+func TestAccessLogMetadataKeysOnly(t *testing.T) {
+	rejected := foundationerrors.New(422, "INVALID", "invalid").WithMetadata(map[string]string{
+		"field": "private-input", "rule": "required",
+	})
+	for _, tc := range []struct {
+		name                        string
+		debug, requestDebug, filter bool
+	}{
+		{"info", false, false, false},
+		{"debug", true, false, false},
+		{"request debug", false, true, false},
+		{"both", true, true, false},
+		{"filtered", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			if tc.debug {
+				logger = logger.WithLevel(kratoslog.LevelDebug)
+			}
+			if tc.filter {
+				logger = logger.WithFilterKeys("error.metadata*")
+			}
+			ctx := t.Context()
+			if tc.requestDebug {
+				ctx = request.WithDebug(ctx)
+			}
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+			if _, err := handler(ctx, nil); err != rejected {
+				t.Fatalf("handler error changed: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := strings.TrimSpace(string(data))
+			if strings.ContainsAny(line, "\r\n") || !strings.Contains(line, "event=server.request.completed") ||
+				strings.Contains(line, "error.metadata_keys=field,rule") == tc.filter ||
+				strings.Contains(line, "error.metadata=") || strings.Contains(line, "private-input") || strings.Contains(line, "required") {
+				t.Fatalf("unexpected access summary: %s", line)
+			}
+		})
+	}
+	if rejected.Metadata["field"] != "private-input" || rejected.Metadata["rule"] != "required" {
+		t.Fatal("logging changed response metadata")
+	}
+}
+
+func TestAccessLogMetadataKeyBounds(t *testing.T) {
+	md := map[string]string{"attr": strings.Repeat("private-", 1024), strings.Repeat("a", 65): "private-key"}
+	for i := range 30 {
+		md[fmt.Sprintf("custom%02d", i)] = "private-value"
+	}
+	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(md)
+	logger, path := newTestLogger(t)
+	handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+	if _, err := handler(request.WithDebug(t.Context()), nil); err != rejected {
+		t.Fatal("response changed")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(data)
+	if !strings.Contains(line, "error.metadata_truncated=true") || strings.Contains(line, "private-") ||
+		strings.Contains(line, "custom15") || !strings.Contains(line, "custom14") || strings.Contains(line, strings.Repeat("a", 65)) ||
+		len(rejected.Metadata["attr"]) != 8192 || rejected.Metadata["custom29"] != "private-value" {
+		t.Fatalf("unexpected bounded metadata: %s", line)
+	}
+}
+
+func TestAccessLogErrorSourceScope(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	local := foundationerrors.New(422, "VALIDATOR", "invalid").WithReasonCode(422).WithErrStack()
+	remoteHTTP := foundationhttp.Decoder()(t.Context(), &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       io.NopCloser(strings.NewReader("{\"reason\":\"VALIDATOR\",\"metadata\":{\"err_stack\":\"\\nfn\\n\\t/remote/http.go:42\"}}")),
+	})
+	if !foundationerrors.HTTPResponseReceived(remoteHTTP) || !strings.Contains(foundationerrors.ErrStack(remoteHTTP), "http.go:42") {
+		t.Fatal("missing remote HTTP stack")
+	}
+	remoteGRPC, err := status.New(codes.InvalidArgument, "invalid").WithDetails(&errdetails.ErrorInfo{
+		Reason: "VALIDATOR", Metadata: map[string]string{"err_stack": "\nfn\n\t/remote/grpc.go:42"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := foundationerrors.FromError(remoteGRPC.Err()).WithReasonCode(40001)
+	if !strings.Contains(restored.ErrStack(), "grpc.go:42") {
+		t.Fatal("missing remote gRPC stack")
+	}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		client bool
+		want   string
+	}{
+		{"captured", local, false, "error.source=logging_test.go:"},
+		{"no stack", foundationerrors.New(400, "INVALID", "invalid"), false, ""},
+		{"malformed", local.WithMetadata(map[string]string{"err_stack": "cause\nprivate\n\t/other/secret.go:5"}), false, ""},
+		{"long filename", local.WithMetadata(map[string]string{"err_stack": "\nfn\n\t/" + strings.Repeat("x", 8192) + ".go:1"}), false, ""},
+		{"long line number", local.WithMetadata(map[string]string{"err_stack": "\nfn\n\t/app.go:" + strings.Repeat("9", 100)}), false, ""},
+		{"decoded HTTP", fmt.Errorf("upstream: %w", remoteHTTP), false, ""},
+		{"restored gRPC", restored, false, ""},
+		{"local wrapping remote", local.WithCause(restored), false, "error.source=logging_test.go:"},
+		{"normalized cancellation", foundationerrors.New(503, "DB", "unavailable").WithErrStack().WithCause(context.Canceled), false, ""},
+		{"client", local, true, ""},
+		{"success", nil, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			wrap := Server(logger, nil)
+			if tc.client {
+				wrap = Client(logger, nil)
+			}
+			if _, err := wrap(func(context.Context, any) (any, error) { return nil, tc.err })(t.Context(), nil); err != tc.err {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data)
+			if strings.Contains(line, "error.source=") != (tc.want != "") || !strings.Contains(line, tc.want) ||
+				strings.Contains(line, "error.metadata_keys=") || (tc.client && strings.Contains(line, "reason_code=")) {
+				t.Fatalf("unexpected access fields: %s", line)
+			}
+		})
+	}
+}
+
+func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	original := foundationerrors.New(504, "DEADLINE_EXCEEDED", "timeout").
+		WithReasonCode(50401).WithMetadata(map[string]string{"field": "input"}).WithErrStack()
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"business timeout", original, 50401},
+		{"normalized timeout", original.WithCause(context.DeadlineExceeded), 504},
+		{"joined timeout", errors.Join(original, context.DeadlineExceeded), 504},
+		{"delivered timeout", foundationerrors.NewHTTPResponseError(504, "DEADLINE_EXCEEDED", "timeout").
+			WithReasonCode(50401).WithMetadata(map[string]string{"field": "input"}).WithCause(context.DeadlineExceeded), 50401},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		for _, tr := range []transport.Transporter{&testHTTPTransport{request: req}, &testGRPCTransport{operation: "/test/Timeout"}} {
+			t.Run(tc.name+"/"+tr.Kind().String(), func(t *testing.T) {
+				logger, path := newTestLogger(t)
+				ctx := transport.NewServerContext(request.WithDebug(t.Context()), tr)
+				handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
+				_, err := handler(ctx, nil)
+				if err != tc.err {
+					t.Fatal("access log changed the error")
+				}
+				if tr.Kind() == transport.KindGRPC {
+					wire := foundationerrors.FromError(foundationerrors.GRPCStatus(foundationerrors.NormalizeGRPC(err)).Err())
+					if wire.ReasonCode() != tc.wantCode || (wire.Metadata["field"] == "input") != (tc.wantCode == 50401) {
+						t.Fatalf("unexpected gRPC response: %v", wire)
+					}
+				} else {
+					response := httptest.NewRecorder()
+					foundationhttp.Encoder()(response, req, foundationerrors.Normalize(err))
+					if response.Code != 504 || !strings.Contains(response.Body.String(), fmt.Sprintf("\"code\":%d,", tc.wantCode)) {
+						t.Fatalf("unexpected HTTP response: %s", response.Body)
+					}
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line := string(data)
+				if !strings.Contains(line, "code=504 reason=DEADLINE_EXCEEDED") {
+					t.Fatalf("missing timeout summary: %s", line)
+				}
+				for _, field := range []string{"reason_code=50401", "error.metadata_keys=field"} {
+					if strings.Contains(line, field) != (tc.wantCode == 50401) {
+						t.Errorf("unexpected %q in %s", field, line)
+					}
+				}
+				if tc.wantCode == 504 && strings.Contains(line, "error.source=") {
+					t.Errorf("discarded stack in %s", line)
+				}
+			})
+		}
+	}
+}
+
 func TestAccessLogsUseNormalizedCodeAndReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -276,7 +514,7 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 		{"gRPC success status attached to error", transport.KindGRPC, foundationerrors.New(200, "INVALID", "internal"), 500, "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := requestStatus(t.Context(), tc.err, true, tc.kind)
+			got, _ := requestStatus(t.Context(), tc.err, true, tc.kind)
 			if got.HTTPCode != tc.code || got.Reason != tc.reason {
 				t.Fatalf("status = %d %s, want %d %s", got.HTTPCode, got.Reason, tc.code, tc.reason)
 			}

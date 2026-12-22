@@ -52,7 +52,7 @@ type Repo interface {
 }
 
 // ErrorRepo 是 Repo 的可选能力：释放与失败归档时在同一次条件更新中保存执行错误原文。
-// 框架的 gorm Repo 实现了它；自定义 Repo 未实现时 Store 退回 ReleaseReserved/FailReserved，错误只写日志。
+// 框架的 gorm Repo 实现了它；自定义 Repo 未实现时 Store 退回 ReleaseReserved/FailReserved，不持久化错误原文，执行日志仅保留分类。
 type ErrorRepo interface {
 	// ReleaseReservedWithError 等同 ReleaseReserved，并保存 LastError/LastErrorAt。
 	ReleaseReservedWithError(ctx context.Context, taskID, token string, availableAt time.Time, executionError queue.ExecutionError) error

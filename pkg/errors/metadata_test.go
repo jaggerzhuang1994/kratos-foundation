@@ -4,8 +4,31 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestSourceLocation(t *testing.T) {
+	filename := strings.Repeat("a", 252) + ".go"
+	original := New(422, "INVALID", "invalid")
+	for _, tc := range []struct {
+		name string
+		err  *Error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"boundary", original.WithMetadata(map[string]string{mdErrStackKey: "\nfn\n\tC:\\dir\\" + filename + ":1234567890"}), filename + ":1234567890"},
+		{"overlong", original.WithMetadata(map[string]string{mdErrStackKey: "\nfn\n\t/dir/b" + filename + ":7\nnext\n\tok.go:8"}), ""},
+		{"cause only", original.WithCause(original.WithErrStack()), ""},
+		{"HTTP clone", NewHTTPResponseError(422, "INVALID", "invalid").WithMetadata(map[string]string{mdErrStackKey: "\nfn\n\t/api.go:7"}).WithReasonCode(42201), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.SourceLocation(); got != tc.want {
+				t.Fatalf("source = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestHTTPDataWithoutPayloadDoesNotAllocate(t *testing.T) {
 	err := New(400, "INVALID", "invalid")

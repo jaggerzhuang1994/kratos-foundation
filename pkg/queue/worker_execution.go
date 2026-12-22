@@ -23,6 +23,7 @@ type writebackError struct {
 	operation string
 	taskID    string
 	span      trace.SpanContext
+	dispatch  trace.TraceID
 }
 
 func (e *writebackError) Unwrap() error { return e.error }
@@ -35,7 +36,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	// 一个任务一条 trace：trace.id 由任务 ID 确定，重试与首次执行共用，不沿用投递方的 trace。
 	// 一次请求或定时任务可能批量投递，沿用投递方 trace 时这批任务及其下游调用的日志共用一个 trace.id，无法按任务区分。
 	// 投递方 span 以 Link 关联，baggage 照常传播。
-	producer := taskPropagator.Extract(ctx, propagation.MapCarrier(task.Headers))
+	// 缺失或无效的 traceparent 会保留传入的 Span。只遮蔽 Worker 的 Span，保留取消、截止时间和其他值。
+	base := trace.ContextWithSpanContext(ctx, trace.SpanContext{})
+	producer := taskPropagator.Extract(base, propagation.MapCarrier(task.Headers))
 	producerSpan := trace.SpanContextFromContext(producer)
 	startOptions := []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)}
 	if producerSpan.IsValid() {
@@ -48,6 +51,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	defer span.End()
 	// Handler 内通过 Context 输出的业务日志同样带上任务定位字段；重试的执行另带 task.retry（第几次重试）。
 	spanCtx = foundationlog.WithKv(spanCtx, "queue", w.config.Queue, "task.id", task.ID)
+	if producerSpan.IsValid() {
+		spanCtx = foundationlog.WithKv(spanCtx, "dispatch.trace.id", producerSpan.TraceID().String())
+	}
 	if reservation.Attempts > 1 {
 		spanCtx = foundationlog.WithKv(spanCtx, "task.retry", reservation.Attempts-1)
 	}
@@ -61,11 +67,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		"attempts", reservation.Attempts,
 	)
 	// 每次执行在 Info 记录开始与结束：结束日志带结果与耗时，相当于任务的访问日志；开始日志用于发现卡住未结束的任务。
-	startedFields := []any{"event", "queue.task.execution.started", "msg", "task execution started"}
-	if producerSpan.IsValid() {
-		startedFields = append(startedFields, "dispatch.trace.id", producerSpan.TraceID().String())
-	}
-	logger.Infow(startedFields...)
+	logger.Infow("event", "queue.task.execution.started", "msg", "task execution started")
 	defer func() {
 		if err != nil {
 			err = &writebackError{
@@ -73,6 +75,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 				operation: operation,
 				taskID:    task.ID,
 				span:      span.SpanContext(),
+				dispatch:  producerSpan.TraceID(),
 			}
 			logger = logger.With("operation", operation)
 		}
@@ -89,6 +92,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	var detailErr error
 	// interrupted 标记 Handler 因执行 Context 取消（排空超时或 Start 的 ctx 取消）而未完成。
 	interrupted := false
+	executionCanceled := false
 	cause := "handler_error"
 	switch {
 	case reservation.Attempts > w.retry.MaxAttempts:
@@ -107,6 +111,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 			stopRenewal()
 		}
 		if ctxErr := handlerCtx.Err(); ctxErr != nil {
+			executionCanceled = ctxErr == context.Canceled
 			detailErr = handlerErr
 			if detailErr != nil && !errors.Is(detailErr, ctxErr) {
 				detailErr = fmt.Errorf("%w: %v", ctxErr, detailErr)
@@ -116,20 +121,30 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		interrupted = handlerErr != nil && ctx.Err() != nil
 		cancel()
 	}
-	// cause 是框架可识别的受控分类；错误原文另记 error.detail 并由 ErrorRecorder 持久化。
+	// cause 是框架可识别的受控分类；原文只用于持久化和既有失败回调，不进入日志与追踪。
 	if errors.Is(handlerErr, context.DeadlineExceeded) {
 		cause = "timeout"
 	} else if errors.Is(handlerErr, errHandlerPanic) {
 		cause = "panic"
 		// panic 单独记一条：事件名以 .panic.recovered 结尾，不受日志级别限制并计入 panic 告警；
 		// 随后的重试或失败日志只表达处理结果。
-		logger.Errorw("event", "queue.task.panic.recovered", "msg", "task handler panic recovered", "error.detail", errorMessage(handlerErr))
+		logger.Errorw("event", "queue.task.panic.recovered", "msg", "task handler panic recovered", "error", cause)
 	} else if errors.Is(handlerErr, errMessageDecode) {
 		cause = "decode_error"
 	} else if errors.Is(handlerErr, errMessageValidation) {
 		cause = "validation_error"
 	}
-	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, handlerErr, time.Since(started))
+	// 只调整追踪分类，不改变重试、归档和失败回调使用的业务分类。
+	var diagnosticErr error
+	switch {
+	case interrupted:
+		diagnosticErr = errors.New("stopped")
+	case executionCanceled:
+		diagnosticErr = errors.New("canceled")
+	case handlerErr != nil:
+		diagnosticErr = errors.New(cause)
+	}
+	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, diagnosticErr, time.Since(started))
 	// 存储操作脱离执行 Context 的取消：排空期间完成或被中止的任务都要在 StorageTimeout 内写回结果。
 	operationCtx, cancel := context.WithTimeout(context.WithoutCancel(spanCtx), w.config.StorageTimeout)
 	defer cancel()
@@ -177,7 +192,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		w.telemetry.RecordFailure(spanCtx, span, w.config.Queue, w.config.Name, failureResult)
 		if err == nil {
 			// logger 已绑定 queue、worker、task.id、task.message_version 与 attempts。
-			logger.Errorw("event", "queue.task.failed", "msg", "task failed", "reason", reason, "error", cause, "error.detail", executionError.Message)
+			logger.Errorw("event", "queue.task.failed", "msg", "task failed", "reason", reason, "error", cause)
 			w.notifyFailure(spanCtx, FailureEvent{Queue: w.config.Queue, FailedTask: FailedTask{Task: task.Clone(), Attempts: reservation.Attempts, Reason: reason, FailedAt: failedAt, LastError: executionError.Message, LastErrorAt: executionError.At}, Cause: cause, MaxAttempts: w.retry.MaxAttempts})
 		}
 	default:
@@ -195,7 +210,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		}
 		if err == nil {
 			w.telemetry.RecordRetry(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts)
-			logger.Warnw("event", "queue.task.retry_scheduled", "msg", "task retry scheduled", "error", cause, "error.detail", executionError.Message, "retry_after", delay)
+			logger.Warnw("event", "queue.task.retry_scheduled", "msg", "task retry scheduled", "error", cause, "retry_after", delay)
 		}
 	}
 	if err != nil {

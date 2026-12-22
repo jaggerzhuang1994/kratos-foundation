@@ -173,7 +173,7 @@ type Worker[T any] struct {
 	onFailed func(context.Context, FailureEvent) error
 	// renewer 在 RenewLease 开启时为 Store 的续租能力，否则为 nil。
 	renewer LeaseRenewer
-	// recorder 为 Store 的执行错误记录能力；未实现时为 nil，错误只写日志。
+	// recorder 为 Store 的执行错误记录能力；未实现时为 nil，执行日志仅保留分类。
 	recorder ErrorRecorder
 	// aborted 在排空预算耗尽时取消；Start 通过 AfterFunc 把它转为执行 Context 的取消。
 	aborted context.Context
@@ -393,5 +393,9 @@ func (w *Worker[T]) storageFailureLogger(ctx context.Context, err error) (log.Lo
 
 func (w *Worker[T]) writebackLogger(ctx context.Context, writeback *writebackError) log.Logger {
 	ctx = trace.ContextWithSpanContext(ctx, writeback.span)
-	return w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation)
+	logger := w.log.WithContext(ctx).With("task.id", writeback.taskID, "operation", writeback.operation)
+	if writeback.dispatch.IsValid() {
+		logger = logger.With("dispatch.trace.id", writeback.dispatch.String())
+	}
+	return logger
 }

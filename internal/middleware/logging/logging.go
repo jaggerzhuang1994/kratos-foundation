@@ -2,6 +2,9 @@ package logging
 
 import (
 	"context"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	kratoslog "github.com/go-kratos/kratos/v2/log"
@@ -139,7 +142,8 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				operation = info.Operation()
 				kind = info.Kind()
 			}
-			write := logger.WithContext(ctx).Infow
+			requestLog := logger.WithContext(ctx)
+			write := requestLog.Infow
 			if err == nil && !client && kind == transport.KindGRPC && operation == healthpb.Health_Check_FullMethodName {
 				// RPC 正常返回时仍可能未就绪，只有明确的 SERVING 才能省略访问日志。
 				response, _ := reply.(*healthpb.HealthCheckResponse)
@@ -147,15 +151,15 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 				if status == healthpb.HealthCheckResponse_SERVING {
 					return reply, nil
 				}
-				write = logger.WithContext(ctx).With("health.status", status.String()).Infow
+				write = requestLog.With("health.status", status.String()).Infow
 			} else if err == nil && (background || (!client && servicename.IsFrameworkOperation(operation))) {
-				write = logger.WithContext(ctx).Debugw
+				write = requestLog.Debugw
 			}
 			attemptNumber := 1
 			if attempt != nil {
 				attemptNumber = attempt.number
 			}
-			state := requestStatus(ctx, err, client, kind)
+			state, se := requestStatus(ctx, err, client, kind)
 			writeCompleted := func(final bool) {
 				fields := []any{
 					"event", component + ".request.completed",
@@ -165,6 +169,9 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					"reason", state.Reason,
 					"duration", duration,
 					"msg", "request completed",
+				}
+				if se != nil {
+					fields = appendErrorFields(fields, se)
 				}
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
@@ -194,9 +201,42 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 	}
 }
 
-func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) foundationerrors.Status {
-	if client {
-		return foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))
+// 兼容普通字段和业务消息里的 {key} 占位符，忽略带空格、换行等自由文本的键。
+var metadataKey = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]*|\{[a-zA-Z_][a-zA-Z0-9_.-]*\})$`)
+
+const (
+	maxMetadataKeys     = 16
+	maxMetadataKeyBytes = 64
+)
+
+func appendErrorFields(fields []any, se *foundationerrors.Error) []any {
+	if se.Metadata["reason_code"] != "" {
+		fields = append(fields, "reason_code", se.ReasonCode())
 	}
-	return foundationerrors.ServerStatus(err, kind)
+	if location := se.SourceLocation(); location != "" {
+		fields = append(fields, "error.source", location)
+	}
+	var keys []string
+	for key := range se.PublicMetadata() {
+		if len(key) > maxMetadataKeyBytes || !metadataKey.MatchString(key) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return fields
+	}
+	slices.Sort(keys)
+	if len(keys) > maxMetadataKeys {
+		keys = keys[:maxMetadataKeys]
+		fields = append(fields, "error.metadata_truncated", true)
+	}
+	return append(fields, "error.metadata_keys", strings.Join(keys, ","))
+}
+
+func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) (foundationerrors.Status, *foundationerrors.Error) {
+	if client {
+		return foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx)), nil
+	}
+	return foundationerrors.ResolveServerStatus(err, kind)
 }

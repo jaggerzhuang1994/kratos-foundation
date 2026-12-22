@@ -72,7 +72,7 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 			}
 		}
 	}
-	state := responseStatus(normalize(err, resolved))
+	state := responseStatus(FromError(normalize(err, resolved)))
 	if kind == transport.KindGRPC && resolved.Local != nil && state.Reason == "" {
 		state.Reason = grpcReason(state.GRPCCode)
 	}
@@ -85,22 +85,37 @@ func ClientStatus(err error, kind transport.Kind, receivedHTTPCode int) Status {
 
 // ServerStatus 按服务端出口规则读访问状态，gRPC 指标保留已有协议状态。
 func ServerStatus(err error, kind transport.Kind) Status {
-	if kind != transport.KindGRPC {
-		return responseStatus(Normalize(err))
-	}
-	if err == nil {
-		return Status{HTTPCode: http.StatusOK}
-	}
-	resolved := errstatus.Resolve(err)
-	state := responseStatus(normalizeGRPC(err, resolved))
-	if native := resolved.GRPC; native != nil {
-		state.GRPCCode = native.Code()
-	}
+	state, _ := ResolveServerStatus(err, kind)
 	return state
 }
 
-func responseStatus(err error) Status {
-	state := FromError(err)
+// ResolveServerStatus 同时返回服务端状态及与其对应的归一化结构化错误。
+// 原错误未提供本地结构化状态，或归一化改变了状态码或原因时，第二个返回值为 nil。
+// 返回的错误可能与输入共享数据，仅供只读，不能直接对外公开。
+func ResolveServerStatus(err error, kind transport.Kind) (Status, *Error) {
+	if err == nil {
+		return Status{HTTPCode: http.StatusOK}, nil
+	}
+	resolved := errstatus.Resolve(err)
+	var normalized error
+	if kind == transport.KindGRPC {
+		normalized = normalizeGRPC(err, resolved)
+	} else {
+		normalized = normalize(err, resolved)
+	}
+	se := FromError(normalized)
+	state := responseStatus(se)
+	if kind == transport.KindGRPC && resolved.GRPC != nil {
+		state.GRPCCode = resolved.GRPC.Code()
+	}
+	// 超时归一化可能在保留状态码和原因的同时丢弃原元数据，始终返回归一化后的错误。
+	if source := resolved.Local; source == nil || int(source.GetCode()) != state.HTTPCode || source.GetReason() != state.Reason {
+		return state, nil
+	}
+	return state, se
+}
+
+func responseStatus(state *Error) Status {
 	if state == nil {
 		return Status{HTTPCode: http.StatusOK}
 	}

@@ -35,6 +35,8 @@ type Error struct {
 	cancellationSource string
 	// receivedHTTPStatus 表示 HTTP 客户端已收到完整的错误响应。
 	receivedHTTPStatus bool
+	// receivedGRPCStack 标记从 gRPC ErrorInfo 恢复的首帧，不把上游文件名当成本地位置。
+	receivedGRPCStack bool
 }
 
 // Error 格式化可公开状态与元数据，不泄漏栈和传输层私有字段。
@@ -158,6 +160,7 @@ func clone(err *Error) *Error {
 		gatewayStatus:      err.gatewayStatus,
 		cancellationSource: err.cancellationSource,
 		receivedHTTPStatus: err.receivedHTTPStatus,
+		receivedGRPCStack:  err.receivedGRPCStack,
 		Status: errors.Status{
 			Code:     err.Code,
 			Reason:   err.Reason,

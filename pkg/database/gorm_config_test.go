@@ -16,9 +16,11 @@ import (
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	databasequeue "github.com/jaggerzhuang1994/kratos-foundation/v2/contrib/queue/database"
 	queuegorm "github.com/jaggerzhuang1994/kratos-foundation/v2/contrib/queue/database/gorm"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/protobuf/proto"
@@ -61,6 +63,130 @@ func TestGORMLoggerWritesStructuredQueries(t *testing.T) {
 	}
 	if strings.Contains(content, "[rows:2]") || strings.Contains(content, "msg=") {
 		t.Fatalf("GORM log still contains legacy text formatting: %s", content)
+	}
+}
+
+func TestGORMRequestDebugModule(t *testing.T) {
+	t.Run("warn policy", testGORMRequestDebugModule)
+	// 上一用例的模块策略不能改变随后构造的 Logger。
+	base, path := newDatabaseFileLogger(t)
+	base.WithModule("database/gorm").Info("ordinary query")
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "ordinary query") {
+		t.Fatalf("module policy leaked after cleanup: %s, err=%v", data, err)
+	}
+}
+
+func setGORMLogLevel(t testing.TB, level string) {
+	t.Helper()
+	if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{Modules: []foundationlog.ModulePolicy{
+		{Module: "database/gorm", Level: &level},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func testGORMRequestDebugModule(t *testing.T) {
+	base, path := newDatabaseFileLogger(t)
+	setGORMLogLevel(t, "warn")
+	g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{
+		Level: config_pb.GormLogger_INFO.Enum(), SlowThreshold: durationpb.New(200 * time.Millisecond), ParameterizedQueries: proto.Bool(true),
+	})
+	query := func() (string, int64) { return "SELECT * FROM users WHERE email = ?", 1 }
+	ctx := t.Context()
+	g.Trace(ctx, time.Now(), query, nil)
+	g.Trace(request.WithDebug(ctx), time.Now(), query, nil)
+	g.Trace(ctx, time.Now().Add(-time.Second), query, nil)
+	g.Trace(ctx, time.Now(), query, errors.New("database error"))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "INFO ") ||
+		!strings.HasPrefix(lines[1], "WARN ") || !strings.HasPrefix(lines[2], "ERROR ") {
+		t.Fatalf("query levels: %s", data)
+	}
+}
+
+func TestGORMScanRespectsConnectionParameters(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	base, path := newDatabaseFileLogger(t)
+	conf := &config_pb.Database{
+		Default: proto.String("main"),
+		Gorm:    &config_pb.Gorm{Logger: &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum()}},
+		Connections: map[string]*config_pb.DBConnection{
+			"main": {Driver: proto.String("sqlite3"), Dsn: ":memory:"},
+			"plain": {Driver: proto.String("sqlite3"), Dsn: ":memory:", Gorm: &config_pb.Gorm{
+				Logger: &config_pb.GormLogger{ParameterizedQueries: proto.Bool(false)},
+			}},
+		},
+		Metrics: &config_pb.GormMetrics{Disable: proto.Bool(true)},
+	}
+	driver := new(recordingSQLiteDriver)
+	m, cleanup, err := newManagerWithDrivers(base, testconfig.New(t, "database", conf), managerTestAppInfo{},
+		newManagerTracingProvider(true), newManagerMetricsProvider(), map[string]DriverFactory{"sqlite3": driver.open})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+
+	// 交替使用两个连接，Scan 的临时日志记录器不能改变其他连接的参数策略。
+	for i, name := range []string{"main", "plain", "main"} {
+		db := m.Connection(UseConnection(t.Context(), name))
+		var got string
+		value := fmt.Sprintf("scan-input-%s-%d", name, i)
+		if err := db.Raw("SELECT ?", value).Scan(&got).Error; err != nil || got != value {
+			t.Fatalf("Scan returned %q, err=%v", got, err)
+		}
+		if err := db.Table("missing_table").Where("email = ?", value).Scan(&got).Error; err == nil || !strings.Contains(err.Error(), "no such table") {
+			t.Fatalf("expected missing table, got %v", err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(data)
+	if strings.Contains(logs, "scan-input-main") || strings.Count(logs, "scan-input-plain") != 2 ||
+		strings.Count(logs, "sql=SELECT ?") != 2 || strings.Count(logs, "WHERE email = ?") != 2 {
+		t.Fatalf("Scan ignored per-connection parameterization: %s", logs)
+	}
+}
+
+func BenchmarkGORMQueryLogPolicy(b *testing.B) {
+	for _, tc := range []struct {
+		name, level string
+		selected    bool
+	}{
+		{"all", "info", false}, {"filtered", "warn", false}, {"selected", "warn", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			base, path := newDatabaseFileLogger(b)
+			setGORMLogLevel(b, tc.level)
+			g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum(), ParameterizedQueries: proto.Bool(true)})
+			ctx := b.Context()
+			if tc.selected {
+				ctx = request.WithDebug(ctx)
+			}
+			for b.Loop() {
+				g.Trace(ctx, time.Now(), func() (string, int64) { return "SELECT count(*) FROM notifications WHERE user_id = ? AND state = ?", 1 }, nil)
+			}
+			size, err := os.Stat(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				b.Fatal(err)
+			}
+			var bytes int64
+			if size != nil {
+				bytes = size.Size()
+			}
+			b.ReportMetric(float64(bytes)/float64(b.N), "log-B/op")
+		})
 	}
 }
 

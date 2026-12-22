@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,6 +65,21 @@ func (e *Error) WithErrStack(optionalSkip ...int) *Error {
 	err := clone(e)
 	err.Metadata[mdErrStackKey] += fmt.Sprintf("%+v", callers(skip))
 	return err
+}
+
+// 文件名含 .go 最多 255 字节，行号最多 10 位。只读取首帧，不在后续诊断文本里搜索。
+var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-9_.-]{1,252}\.go:[1-9][0-9]{0,9})(?:\n|$)`)
+
+// SourceLocation 返回错误首帧的 Go 文件名和行号，无法识别或来自框架解码的远端栈时返回空串。
+// 兼容旧版结构化错误直接携带的 err_stack，不展开 cause。
+func (e *Error) SourceLocation() string {
+	if e == nil || e.receivedHTTPStatus || e.receivedGRPCStack {
+		return ""
+	}
+	if frame := firstFrame.FindStringSubmatch(e.Metadata[mdErrStackKey]); frame != nil {
+		return frame[1]
+	}
+	return ""
 }
 
 // ErrStack 返回已保存的调用栈和底层原因。
