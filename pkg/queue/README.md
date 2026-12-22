@@ -196,7 +196,13 @@ flowchart TD
 
 每个有效领取在 Handler 调度前记录 `INFO event=queue.task.execution.started`，结束时无论成功、重试、最终失败、应用停止或存储失败都记录 `INFO event=queue.task.execution.finished`，包含 `result=success|retry|failed|stopped|storage_error` 和覆盖 Handler、状态持久化及失败回调的 `duration`。日志还记录队列、Worker、任务 ID、消息版本（task.message_version）、次数、重试等待时间或受控失败分类；`reason` 保留最终处理分类，`error` 区分 `handler_missing`、`timeout`、`panic`、`attempts_exhausted`、`decode_error`、`validation_error` 和 `handler_error`。执行失败和重试日志不带 `error.detail`。Handler 错误原文、panic 值和栈不写入框架执行日志或异常事件。一个任务一条 trace：`trace.id` 由任务 ID 确定（UUID 形式的任务 ID 去掉连字符即 `trace.id`，其他 ID 取队列名与 ID 的摘要），首次执行与每次重试共用，以 Link 关联投递方 span，baggage 照常传播，采样沿用投递方的决定。同一请求或定时任务批量投递的任务不再共用一个 `trace.id`；一个任务的框架日志、Handler 通过 Context 输出的业务日志和下游调用都带该任务的 `trace.id`。执行 Context 另带日志字段 `queue`、`task.id`，重试的执行再带 `task.retry`（第几次重试，首次执行不带）；存在有效投递上下文时，任务执行日志和 Handler 上下文另记投递方的 `dispatch.trace.id`；开始与结束日志为 Info 级别，结束日志相当于任务的访问日志，任务量大到需要关闭时把 `queue` 模块级别调到 warn。Handler panic 另记一条 `ERROR event=queue.task.panic.recovered`（仅记录受控分类），不受日志级别限制并计入 `log_events_total`。指标标签使用逻辑队列和 Worker 名称，勿用任务 ID 构造这些名称。追踪异常事件使用相同的受控分类。Worker 停机中止执行时，异常消息为 `stopped`；执行上下文因续租丢失被取消时为 `canceled`。任务自身超时仍为 `timeout`，重试和归档策略不变。
 
-**执行错误持久化**：Store 实现可选 `ErrorRecorder` 时，Worker 用 `ReleaseWithError` / `FailWithError` 代替 Release / Fail，在同一次状态写入中保存错误原文（包含 Handler 包装链或 panic 值与调用栈，最多 4096 字节）与时间（`ExecutionError`），下一次失败覆盖，确认成功与人工 Retry 不清除；运维接口的 `TaskSummary.LastError`、`Store.Failed` 返回的 `FailedTask.LastError` 和 `OnFailed` 事件可读到它。数据库 Store（框架 gorm Repo，需先给表加 `last_error_message`、`last_error_at` 列）支持；Redis Store 与未实现 `database.ErrorRepo` 的自定义 Repo 不支持，退回 Release / Fail，执行日志只保留分类，无法从日志还原原文。停机中止释放不是执行失败，不写错误。
+**执行错误持久化**
+
+Store 实现可选的 `ErrorRecorder` 时，Worker 使用 `ReleaseWithError` / `FailWithError`，在写入重试或归档状态时一并保存错误原文和时间（`ExecutionError`）。原文包含 Handler 包装链或 panic 值与调用栈，最多 4096 字节。下一次失败会覆盖上一次，确认成功与人工 Retry 都不会清除记录。可通过运维接口的 `TaskSummary.LastError` 或 `Store.Failed` 返回的 `FailedTask.LastError` 查看。
+
+数据库 Store 使用框架 GORM Repo 时支持持久化，需先给表加 `last_error_message`、`last_error_at` 列。Redis Store 与未实现 `database.ErrorRepo` 的自定义 Repo 退回普通释放和归档，不保存错误原文。执行日志只保留分类，无法还原原文。
+
+无论 Store 是否支持错误持久化，最终失败归档成功后，已配置的 `OnFailed` 回调都能读取本次执行的 `LastError` 和 `LastErrorAt`。停机中止只释放任务，不记录执行错误，也不触发回调。
 
 Database Store 支持与业务数据同事务投递：业务 Repo.Insert 必须复用调用方事务，Post 成功不代表事务已提交；消费只领取已提交任务。组装及 Outbox 边界见 [Database 事务投递](../../contrib/queue/database/README.md#与业务事务一起投递)。
 

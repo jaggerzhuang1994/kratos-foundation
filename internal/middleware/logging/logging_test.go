@@ -501,34 +501,46 @@ func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
 		{"delivered timeout", foundationerrors.NewHTTPResponseError(504, "DEADLINE_EXCEEDED", "timeout").
 			WithReasonCode(50401).WithMetadata(map[string]string{"field": "price"}).WithCause(context.DeadlineExceeded), 50401},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			logger, path := newTestLogger(t)
-			req := httptest.NewRequest(http.MethodGet, "/test", nil)
-			ctx := transport.NewServerContext(request.WithDebug(t.Context()), &testHTTPTransport{request: req})
-			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
-			_, err := handler(ctx, nil)
-			response := httptest.NewRecorder()
-			foundationhttp.Encoder()(response, req, foundationerrors.Normalize(err))
-			if err != tc.err || response.Code != 504 || !strings.Contains(response.Body.String(), fmt.Sprintf("\"code\":%d,", tc.wantCode)) {
-				t.Fatalf("unexpected HTTP response: %s", response.Body)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			line := string(data)
-			if !strings.Contains(line, "code=504 reason=DEADLINE_EXCEEDED") {
-				t.Fatalf("missing timeout summary: %s", line)
-			}
-			for _, field := range []string{"reason_code=50401", "error.metadata_keys=field", "error.metadata="} {
-				if strings.Contains(line, field) != (tc.wantCode == 50401) {
-					t.Errorf("unexpected %q in %s", field, line)
+		req := httptest.NewRequest(http.MethodGet, "/test", nil)
+		for _, tr := range []transport.Transporter{&testHTTPTransport{request: req}, &testGRPCTransport{operation: "/test/Timeout"}} {
+			t.Run(tc.name+"/"+tr.Kind().String(), func(t *testing.T) {
+				logger, path := newTestLogger(t)
+				ctx := transport.NewServerContext(request.WithDebug(t.Context()), tr)
+				handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
+				_, err := handler(ctx, nil)
+				if err != tc.err {
+					t.Fatal("access log changed the error")
 				}
-			}
-			if tc.wantCode == 504 && strings.Contains(line, "error.source=") {
-				t.Errorf("discarded stack in %s", line)
-			}
-		})
+				if tr.Kind() == transport.KindGRPC {
+					wire := foundationerrors.FromError(foundationerrors.GRPCStatus(foundationerrors.NormalizeGRPC(err)).Err())
+					if wire.ReasonCode() != tc.wantCode || (wire.Metadata["field"] == "price") != (tc.wantCode == 50401) {
+						t.Fatalf("unexpected gRPC response: %v", wire)
+					}
+				} else {
+					response := httptest.NewRecorder()
+					foundationhttp.Encoder()(response, req, foundationerrors.Normalize(err))
+					if response.Code != 504 || !strings.Contains(response.Body.String(), fmt.Sprintf("\"code\":%d,", tc.wantCode)) {
+						t.Fatalf("unexpected HTTP response: %s", response.Body)
+					}
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				line := string(data)
+				if !strings.Contains(line, "code=504 reason=DEADLINE_EXCEEDED") {
+					t.Fatalf("missing timeout summary: %s", line)
+				}
+				for _, field := range []string{"reason_code=50401", "error.metadata_keys=field", "error.metadata="} {
+					if strings.Contains(line, field) != (tc.wantCode == 50401) {
+						t.Errorf("unexpected %q in %s", field, line)
+					}
+				}
+				if tc.wantCode == 504 && strings.Contains(line, "error.source=") {
+					t.Errorf("discarded stack in %s", line)
+				}
+			})
+		}
 	}
 }
 

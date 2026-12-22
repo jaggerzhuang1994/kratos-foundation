@@ -278,6 +278,7 @@ func TestGORMQueuePollOnlySkipsNormalEmptyResults(t *testing.T) {
 	base, path := newDatabaseFileLogger(t)
 	g := newGORMLogger(base, &config_pb.GormLogger{
 		Level:                     config_pb.GormLogger_INFO.Enum(),
+		ParameterizedQueries:      proto.Bool(true),
 		SlowThreshold:             durationpb.New(time.Second),
 		IgnoreRecordNotFoundError: proto.Bool(false),
 	}).(*gormLogger)
@@ -319,6 +320,10 @@ func TestGORMQueuePollOnlySkipsNormalEmptyResults(t *testing.T) {
 			level, _, _ := strings.Cut(line, " ")
 			if level != tc.want {
 				t.Fatalf("want level %q, got %q", tc.want, line)
+			}
+			wantFingerprint := tc.want == "WARN" || tc.want == "ERROR"
+			if strings.Contains(line, "sql.fingerprint=") != wantFingerprint {
+				t.Errorf("want fingerprint=%t, got %q", wantFingerprint, line)
 			}
 		})
 	}

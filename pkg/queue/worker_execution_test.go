@@ -206,6 +206,10 @@ func TestFailureNotificationAfterArchive(t *testing.T) {
 				wantCause := "decode_error"
 				if tc.attempt == 3 {
 					wantCause = "handler_error"
+					// 普通 Store 不持久化原文，回调仍能读取本次执行的快照。
+					if event.LastError != "temporary" || !event.LastErrorAt.Equal(event.FailedAt) {
+						t.Errorf("failure snapshot without ErrorRecorder: %+v", event)
+					}
 				}
 				if tc.attempt == 4 {
 					wantCause = "attempts_exhausted"
@@ -228,6 +232,9 @@ func TestFailureNotificationAfterArchive(t *testing.T) {
 				t.Fatalf("err=%v notified=%v archived=%v task=%s", err, notified, archived, r.Task.ID)
 			}
 			logs := strings.Join(obs.Logger.(*testLog).events, "\n")
+			if strings.Contains(logs, "temporary") {
+				t.Fatalf("handler error exposed in execution logs: %s", logs)
+			}
 			wantReason := "reasonerror"
 			if tc.callbackPanic {
 				wantReason = "reasonpanic"
