@@ -4,24 +4,66 @@
 
 ## 计划中
 
-- 升级风险：队列重试、失败和 panic 日志移除 `error.detail`，执行追踪中的异常只记录受控分类。请按 `error`、`reason` 和 `task.id` 排查。持久化原文和失败回调保持不变。
-
-- 修复队列误用 Worker 启动 Span 作为投递方的问题。追踪异常区分停机中止 `stopped`、续租丢失取消 `canceled` 与业务处理错误。
-
-- 新增 `errors.ResolveServerStatus`，同时读取服务端状态与对应的归一化结构化错误。`(*errors.Error).SourceLocation()` 省略框架识别的远端栈、超长文件名和行号。
-
-- 修复 GORM `Scan` 绕过参数化日志配置的问题。开启参数化的连接在 `Scan` 日志中保留占位符，显式关闭时保持原行为。
-
-- 队列任务存在有效投递链路时，执行、业务、重试、终态和写回故障日志均附带 `dispatch.trace.id`，不改变任务独立 Trace。
-
-- HTTP 和 gRPC 一元请求的 `server.request.completed` 在结构化错误提供相应信息时附加业务码 `reason_code`、首帧文件名和行号 `error.source`、公开元数据键名 `error.metadata_keys`。包括调试在内的所有级别都不展开公开元数据的值。请避免用敏感信息作键名，可用 `filter_keys` 的 `error.metadata*` 规则隐藏键名和截断标记。
-
 <!-- changelog:auto:start -->
 ### 提交记录
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
 - 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.20.0（2026-12-21）
+
+本版补充服务端错误定位和队列投递链路信息，修复 GORM `Scan` 的参数化日志。无需新增配置。下方提交记录包含开发期间尝试过的 SQL 指纹和调试元数据明细，两项均未纳入本版。
+
+### 升级风险
+
+- **队列日志与追踪。** 重试、最终失败和 panic 日志移除 `error.detail`，执行追踪的异常事件只记录受控分类。依赖原文的告警或查询请改用 `error`、`reason` 和 `task.id`。错误持久化与 `OnFailed` 回调行为不变。Redis Store 不保存错误原文，若需在最终归档成功后查看原文，请在回调中读取 `LastError`。
+- **访问日志中的键名。** HTTP 和 gRPC 一元请求的 `server.request.completed` 可能包含公开元数据键名。升级前请检查键名中是否有敏感信息或用户输入。可将 `error.metadata*` 加入 `filter_keys`，同时隐藏键名和截断标记。
+
+### 新增
+
+- [服务端访问摘要](pkg/server/README.md#请求错误边界与安全日志)按归一化结果记录显式业务码 `reason_code`、首帧文件名与行号 `error.source`、公开元数据键名 `error.metadata_keys`。单个键最多 64 字节，符合条件的键超过 16 个时保留排序后的前 16 个，并标记 `error.metadata_truncated=true`。开启调试也不会展开这些键的值。
+- [错误读取接口](pkg/errors/README.md#读取错误)新增 `errors.ResolveServerStatus`，一次归一化即可读取服务端状态和对应的结构化错误。`(*errors.Error).SourceLocation()` 可提取本地首帧位置，跳过框架识别的远端栈和格式不符的首帧。
+- [队列任务](pkg/queue/README.md)携带有效 `traceparent` 时，执行、处理器上下文、重试、终态和写回故障日志均附带 `dispatch.trace.id`，方便回查投递方。任务保留独立的 `trace.id`。
+
+### 修复
+
+- 任务缺少有效投递上下文时，Worker 不再把启动时的 Span 当作投递来源。执行追踪区分停机中止 `stopped`、续租丢失导致的取消 `canceled` 和任务超时 `timeout`。
+- [GORM 日志](pkg/database/README.md)按连接的参数化配置处理 `Raw(...).Scan(...)` 和 `Where(...).Scan(...)`。开启参数化时保留占位符，显式设置 `parameterized_queries: false` 时仍可输出绑定值。
+
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+**新增**
+
+- **database**：为慢查询和失败 SQL 增加参数化模板指纹（`1e1e5cd`）
+- **queue**：贯通投递、执行、重试和写回日志的关联 ID（`5dee5bf`）
+- **logging**：仅在 Debug 或请求调试时记录脱敏错误元数据（`484e699`）
+- **logging**：在服务端访问日志中标明错误位置、业务码和公开元数据键名（`457636c`）
+
+**修复**
+
+- **database**：让 GORM Scan 日志和指纹遵守连接的参数化配置（`3e5d6a4`）
+- **observability**：校准错误来源与队列追踪，隔离 GORM 日志测试策略（`7b3b335`）
+- **queue**：执行日志与追踪仅记录受控错误分类（`ca8f212`）
+- **logging**：限制校验明细大小并隐藏未知输入（`cf19386`）
+
+**重构**
+
+- **observability**：复用归一化错误并精简访问摘要，拆出 SQL 指纹（`7f8b717`）
+
+**文档**
+
+- **changelog**：刷新 v2.19.1 标签对应的提交记录（`a2560a6`）
+
+**测试**
+
+- **observability**：补齐 gRPC 超时、队列查询指纹和失败回调验证（`aa2b749`）
+- **database**：对比全量、过滤和定向 SQL 的日志成本（`3fdf8c1`）
+- **logging**：验证并发请求调试标记与明细隔离（`2b0ffab`）
 <!-- changelog:auto:end -->
 
 ## v2.19.1（2026-12-14）
