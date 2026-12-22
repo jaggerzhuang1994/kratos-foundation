@@ -26,6 +26,7 @@ import (
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/request"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -383,7 +384,7 @@ func TestRequestDebugMasksRejectedInputAndHonorsFilters(t *testing.T) {
 	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(map[string]string{
 		"amount": "raw-input", "rule": "positive\namount",
 	}).WithCause(errors.New("parse failed"))
-	for _, l := range []foundationlog.Logger{logger, logger.WithFilterKeys("error.metadata")} {
+	for _, l := range []foundationlog.Logger{logger, logger.WithFilterKeys("error.metadata"), logger.WithFilterKeys("error.metadata*")} {
 		handler := Server(l, nil)(func(context.Context, any) (any, error) { return nil, rejected })
 		if _, err := handler(request.WithDebug(t.Context()), nil); err != rejected {
 			t.Fatalf("handler error changed: %v", err)
@@ -395,7 +396,8 @@ func TestRequestDebugMasksRejectedInputAndHonorsFilters(t *testing.T) {
 	}
 	logs := string(data)
 	if strings.Contains(logs, "raw-input") || strings.Contains(logs, "parse failed") ||
-		strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, "event=server.request.completed") != 2 ||
+		strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, "error.metadata_keys=") != 2 ||
+		strings.Count(logs, "event=server.request.completed") != 3 ||
 		!strings.Contains(logs, `"amount":"[redacted]","rule":"[redacted]"`) {
 		t.Fatalf("unexpected filtered diagnostics: %s", logs)
 	}
@@ -425,7 +427,25 @@ func TestDiagnosticMetadataBounds(t *testing.T) {
 }
 
 func TestAccessLogErrorSourceScope(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
 	local := foundationerrors.New(422, "VALIDATOR", "invalid").WithReasonCode(422).WithErrStack()
+	remoteHTTP := foundationhttp.Decoder()(t.Context(), &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       io.NopCloser(strings.NewReader("{\"reason\":\"VALIDATOR\",\"metadata\":{\"err_stack\":\"\\nfn\\n\\t/remote/http.go:42\"}}")),
+	})
+	if !foundationerrors.HTTPResponseReceived(remoteHTTP) || !strings.Contains(foundationerrors.ErrStack(remoteHTTP), "http.go:42") {
+		t.Fatal("missing remote HTTP stack")
+	}
+	remoteGRPC, err := status.New(codes.InvalidArgument, "invalid").WithDetails(&errdetails.ErrorInfo{
+		Reason: "VALIDATOR", Metadata: map[string]string{"err_stack": "\nfn\n\t/remote/grpc.go:42"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := foundationerrors.FromError(remoteGRPC.Err()).WithReasonCode(40001)
+	if !strings.Contains(restored.ErrStack(), "grpc.go:42") {
+		t.Fatal("missing remote gRPC stack")
+	}
 	for _, tc := range []struct {
 		name   string
 		err    error
@@ -435,6 +455,11 @@ func TestAccessLogErrorSourceScope(t *testing.T) {
 		{"captured", local, false, "error.source=logging_test.go:"},
 		{"no stack", foundationerrors.New(400, "INVALID", "invalid"), false, ""},
 		{"malformed", local.WithMetadata(map[string]string{"err_stack": "cause\nprivate\n\t/other/secret.go:5"}), false, ""},
+		{"long filename", local.WithMetadata(map[string]string{"err_stack": "\nfn\n\t/" + strings.Repeat("x", 8192) + ".go:1"}), false, ""},
+		{"long line number", local.WithMetadata(map[string]string{"err_stack": "\nfn\n\t/app.go:" + strings.Repeat("9", 100)}), false, ""},
+		{"decoded HTTP", fmt.Errorf("upstream: %w", remoteHTTP), false, ""},
+		{"restored gRPC", restored, false, ""},
+		{"local wrapping remote", local.WithCause(restored), false, "error.source=logging_test.go:"},
 		{"normalized cancellation", foundationerrors.New(503, "DB", "unavailable").WithErrStack().WithCause(context.Canceled), false, ""},
 		{"client", local, true, ""},
 		{"success", nil, false, ""},
@@ -456,6 +481,52 @@ func TestAccessLogErrorSourceScope(t *testing.T) {
 			if strings.Contains(line, "error.source=") != (tc.want != "") || !strings.Contains(line, tc.want) ||
 				strings.Contains(line, "error.metadata_keys=") || (tc.client && strings.Contains(line, "reason_code=")) {
 				t.Fatalf("unexpected access fields: %s", line)
+			}
+		})
+	}
+}
+
+func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	original := foundationerrors.New(504, "DEADLINE_EXCEEDED", "timeout").
+		WithReasonCode(50401).WithMetadata(map[string]string{"field": "price"}).WithErrStack()
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"business timeout", original, 50401},
+		{"normalized timeout", original.WithCause(context.DeadlineExceeded), 504},
+		{"joined timeout", errors.Join(original, context.DeadlineExceeded), 504},
+		{"delivered timeout", foundationerrors.NewHTTPResponseError(504, "DEADLINE_EXCEEDED", "timeout").
+			WithReasonCode(50401).WithMetadata(map[string]string{"field": "price"}).WithCause(context.DeadlineExceeded), 50401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, path := newTestLogger(t)
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			ctx := transport.NewServerContext(request.WithDebug(t.Context()), &testHTTPTransport{request: req})
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
+			_, err := handler(ctx, nil)
+			response := httptest.NewRecorder()
+			foundationhttp.Encoder()(response, req, foundationerrors.Normalize(err))
+			if err != tc.err || response.Code != 504 || !strings.Contains(response.Body.String(), fmt.Sprintf("\"code\":%d,", tc.wantCode)) {
+				t.Fatalf("unexpected HTTP response: %s", response.Body)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := string(data)
+			if !strings.Contains(line, "code=504 reason=DEADLINE_EXCEEDED") {
+				t.Fatalf("missing timeout summary: %s", line)
+			}
+			for _, field := range []string{"reason_code=50401", "error.metadata_keys=field", "error.metadata="} {
+				if strings.Contains(line, field) != (tc.wantCode == 50401) {
+					t.Errorf("unexpected %q in %s", field, line)
+				}
+			}
+			if tc.wantCode == 504 && strings.Contains(line, "error.source=") {
+				t.Errorf("discarded stack in %s", line)
 			}
 		})
 	}

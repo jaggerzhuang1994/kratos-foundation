@@ -213,9 +213,6 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 	}
 }
 
-// 只认首帧的 Go 文件名和行号，不把目录、函数名或后续诊断文本写入访问日志。
-var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-9_.-]+\.go:[1-9][0-9]*)(?:\n|$)`)
-
 // 兼容普通字段和业务消息里的 {key} 占位符，忽略带空格、换行等自由文本的键。
 var metadataKey = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]*|\{[a-zA-Z_][a-zA-Z0-9_.-]*\})$`)
 
@@ -249,12 +246,14 @@ func appendErrorFields(fields []any, err error, state foundationerrors.Status) (
 	if source == nil || int(source.GetCode()) != state.HTTPCode || source.GetReason() != state.Reason {
 		return fields, nil
 	}
-	se := foundationerrors.FromError(source)
+	// 即使 code 和 reason 一样，超时归一化也可能丢弃原错误的业务码、元数据和栈。
+	// 这里已限定为本地结构化错误，HTTP 和 gRPC 对此共用 Normalize。
+	se := foundationerrors.FromError(foundationerrors.Normalize(err))
 	if se.Metadata["reason_code"] != "" {
 		fields = append(fields, "reason_code", se.ReasonCode())
 	}
-	if frame := firstFrame.FindStringSubmatch(se.Metadata["err_stack"]); frame != nil {
-		fields = append(fields, "error.source", frame[1])
+	if location := se.SourceLocation(); location != "" {
+		fields = append(fields, "error.source", location)
 	}
 	// PublicMetadata 返回独立副本，过滤调试字段不会改变响应。
 	md := se.PublicMetadata()

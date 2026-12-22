@@ -36,7 +36,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	// 一个任务一条 trace：trace.id 由任务 ID 确定，重试与首次执行共用，不沿用投递方的 trace。
 	// 一次请求或定时任务可能批量投递，沿用投递方 trace 时这批任务及其下游调用的日志共用一个 trace.id，无法按任务区分。
 	// 投递方 span 以 Link 关联，baggage 照常传播。
-	producer := taskPropagator.Extract(ctx, propagation.MapCarrier(task.Headers))
+	// 缺失或无效的 traceparent 会保留传入的 Span。只遮蔽 Worker 的 Span，保留取消、截止时间和其他值。
+	base := trace.ContextWithSpanContext(ctx, trace.SpanContext{})
+	producer := taskPropagator.Extract(base, propagation.MapCarrier(task.Headers))
 	producerSpan := trace.SpanContextFromContext(producer)
 	startOptions := []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)}
 	if producerSpan.IsValid() {
@@ -90,6 +92,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	var detailErr error
 	// interrupted 标记 Handler 因执行 Context 取消（排空超时或 Start 的 ctx 取消）而未完成。
 	interrupted := false
+	executionCanceled := false
 	cause := "handler_error"
 	switch {
 	case reservation.Attempts > w.retry.MaxAttempts:
@@ -108,6 +111,7 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 			stopRenewal()
 		}
 		if ctxErr := handlerCtx.Err(); ctxErr != nil {
+			executionCanceled = ctxErr == context.Canceled
 			detailErr = handlerErr
 			if detailErr != nil && !errors.Is(detailErr, ctxErr) {
 				detailErr = fmt.Errorf("%w: %v", ctxErr, detailErr)
@@ -130,8 +134,14 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	} else if errors.Is(handlerErr, errMessageValidation) {
 		cause = "validation_error"
 	}
+	// 只调整追踪分类，不改变重试、归档和失败回调使用的业务分类。
 	var diagnosticErr error
-	if handlerErr != nil {
+	switch {
+	case interrupted:
+		diagnosticErr = errors.New("stopped")
+	case executionCanceled:
+		diagnosticErr = errors.New("canceled")
+	case handlerErr != nil:
 		diagnosticErr = errors.New(cause)
 	}
 	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, diagnosticErr, time.Since(started))

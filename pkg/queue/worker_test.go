@@ -128,7 +128,9 @@ func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
 			logger, path := newQueueTraceLogger(t)
 			obs.Logger = logger
 			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
+				parent, startup := obs.Tracing.Tracer("test").Start(t.Context(), "worker.start")
+				defer startup.End()
+				ctx, cancel := context.WithCancel(parent)
 				defer cancel()
 				const taskID = "011db826-d143-7890-9123-0123456789ab"
 				const dispatch = "11223344556677889900aabbccddeeff"
@@ -193,6 +195,59 @@ func TestWorkerWritebackFailureLogsOperationAndTaskTrace(t *testing.T) {
 					t.Fatalf("retry logs = %d, want one: %s", found, data)
 				}
 			})
+		})
+	}
+}
+
+func TestWorkerDoesNotUseStartupSpanAsProducer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"missing", nil},
+		{"invalid", map[string]string{"traceparent": "invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs, exporter := testObservability(t)
+			logger, path := newQueueTraceLogger(t)
+			obs.Logger = logger
+			parent, startup := obs.Tracing.Tracer("test").Start(t.Context(), "worker.start")
+			defer startup.End()
+			ctx, cancel := context.WithCancel(parent)
+			defer cancel()
+			store := &storeStub{
+				reserve: func(context.Context, time.Time, time.Duration) (*Reservation, error) {
+					return &Reservation{Task: &Task{ID: "one", MessageVersion: "v1", Headers: tc.headers}, Token: "lease", Attempts: 1}, nil
+				},
+				ack: func(context.Context, *Reservation) error {
+					cancel()
+					return errors.New("store unavailable")
+				},
+			}
+			worker, err := newWorker[*Task](workerConfig{Name: "w", Queue: "mail"}, store, map[string]taskHandler{
+				"v1": func(ctx context.Context, _ *Task) error {
+					logger.WithContext(ctx).Info("business log")
+					return nil
+				},
+			}, obs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = worker.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := string(data)
+			if !strings.Contains(logs, "business log") || !strings.Contains(logs, "event=queue.storage.failed") || strings.Contains(logs, "dispatch.trace.id=") {
+				t.Errorf("unexpected dispatch correlation: %s", logs)
+			}
+			spans := exporter.GetSpans()
+			if len(spans) != 1 || spans[0].Name != "queue.execute" || len(spans[0].Links) != 0 || spans[0].SpanContext.TraceID() == startup.SpanContext().TraceID() {
+				t.Fatalf("unexpected worker spans: %v", spans)
+			}
 		})
 	}
 }
@@ -511,7 +566,7 @@ func TestWorkerRenewsLeaseDuringLongHandler(t *testing.T) {
 // 续租发现租约已被他人取得时取消 Handler，不再确认任务。
 func TestWorkerCancelsHandlerWhenRenewalLosesLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		obs, _ := testObservability(t)
+		obs, exporter := testObservability(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		reserved := false
@@ -549,6 +604,7 @@ func TestWorkerCancelsHandlerWhenRenewalLosesLease(t *testing.T) {
 		if logs := strings.Join(obs.Logger.(*testLog).events, "\n"); strings.Count(logs, "WARN eventqueue.lease.lost") != 2 {
 			t.Fatalf("lease lost logs: %s", logs)
 		}
+		assertAttemptException(t, exporter, "canceled")
 	})
 }
 

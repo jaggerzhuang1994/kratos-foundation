@@ -16,6 +16,7 @@ import (
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -72,6 +73,7 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 				if !strings.Contains(logs, "error"+cause) || !strings.Contains(logs, "task.message_versionemail") {
 					t.Fatalf("incomplete failure log: %s", logs)
 				}
+				assertAttemptException(t, exporter, cause)
 			}
 			if strings.Contains(logs, "error.detail") {
 				t.Fatal("raw error field in queue log")
@@ -88,9 +90,32 @@ func TestExecutionPersistsOutcome(t *testing.T) {
 	}
 }
 
+func assertAttemptException(t *testing.T, exporter *tracetest.InMemoryExporter, want string) {
+	t.Helper()
+	var messages []string
+	for _, span := range exporter.GetSpans() {
+		if span.Name != "queue.execute" {
+			continue
+		}
+		for _, event := range span.Events {
+			if event.Name != "exception" {
+				continue
+			}
+			for _, attr := range event.Attributes {
+				if attr.Key == "exception.message" {
+					messages = append(messages, attr.Value.AsString())
+				}
+			}
+		}
+	}
+	if len(messages) != 1 || messages[0] != want {
+		t.Fatalf("attempt exceptions = %q, want only %q", messages, want)
+	}
+}
+
 func TestExecutionTimeoutAndCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		obs, _ := testObservability(t)
+		obs, exporter := testObservability(t)
 		released := false
 		store := &storeStub{release: func(context.Context, *Reservation, time.Time) error { released = true; return nil }}
 		worker, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail", Timeout: time.Second}, store, map[string]taskHandler{"email": func(ctx context.Context, _ *Task) error { <-ctx.Done(); return nil }}, obs)
@@ -101,6 +126,8 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if err = worker.execute(context.Background(), r, time.Now()); err != nil || !released {
 			t.Fatalf("timeout %v released=%v", err, released)
 		}
+		assertAttemptException(t, exporter, "timeout")
+		exporter.Reset()
 		// 执行 Context 被取消（停机中止）时立即释放，不按失败退避。
 		var releasedAt time.Time
 		store.release = func(_ context.Context, _ *Reservation, at time.Time) error {
@@ -117,6 +144,7 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if !strings.Contains(logs, "resultstopped") || !strings.Contains(logs, "duration") {
 			t.Fatalf("canceled lifecycle log: %s", logs)
 		}
+		assertAttemptException(t, exporter, "stopped")
 		if err = worker.execute(context.Background(), &Reservation{}, time.Now()); err == nil {
 			t.Fatal("accepted invalid reservation")
 		}

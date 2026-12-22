@@ -28,6 +28,7 @@ WithCause(cause)
 |-----------------------|-----------------------------------------------------|
 | `WithCause`           | 保存内部原因并支持标准 `errors.Is`/`errors.As` 遍历 |
 | `WithErrStack`        | 保存调用栈；仅在 `%+v` 或 `ErrStack` 中展开         |
+| `SourceLocation`      | 读取首帧文件名和行号，供服务端访问摘要定位错误 |
 | `WithReasonCode`      | 设置独立于 HTTP 状态的业务数值码                    |
 | `WithMetadata`        | 合并可公开的字符串元数据                            |
 | `WithHTTPData`        | 设置 HTTP 响应中的结构化 `data`                     |
@@ -38,6 +39,8 @@ WithCause(cause)
 用于服务端 gRPC 编码；`Unwrap`、`Is`、`Error` 和 `Format` 由 Go 错误协议及格式化接口调用，业务代码通常无需直接调用。
 
 ## 读取错误
+
+`SourceLocation()` 只识别 `err_stack` 首帧，返回 `文件名.go:行号`。文件名含扩展名最多 255 字节，行号为最多 10 位的正整数。缺失、格式不符、框架解码的 HTTP 响应或从 gRPC `ErrorInfo` 恢复的远端栈返回空串。旧版错误直接传入的 `err_stack` 无来源标记，仍按相同格式和长度限制解析。请勿把不可信内容写入该字段。
 
 如果 error 接口持有带类型的空指针，`FromError` 和字段读取函数沿用 nil 的返回值，`WithCause` 忽略这个空指针。此时原始接口仍然非 nil，服务端 `Normalize` 会返回安全的 500。包装链和 `errors.Join` 中的空指针会被跳过，其他分支仍参与状态选择。
 

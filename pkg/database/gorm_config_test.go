@@ -66,12 +66,33 @@ func TestGORMLoggerWritesStructuredQueries(t *testing.T) {
 }
 
 func TestGORMRequestDebugModuleAndFingerprint(t *testing.T) {
+	t.Run("warn policy", testGORMRequestDebugModuleAndFingerprint)
+	// 上一用例的模块策略不能改变随后构造的 Logger。
 	base, path := newDatabaseFileLogger(t)
+	base.WithModule("database/gorm").Info("ordinary query")
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "ordinary query") {
+		t.Fatalf("module policy leaked after cleanup: %s, err=%v", data, err)
+	}
+}
+
+func setGORMLogLevel(t testing.TB, level string) {
+	t.Helper()
 	if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{Modules: []foundationlog.ModulePolicy{
-		{Module: "database/gorm", Level: proto.String("warn")},
+		{Module: "database/gorm", Level: &level},
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func testGORMRequestDebugModuleAndFingerprint(t *testing.T) {
+	base, path := newDatabaseFileLogger(t)
+	setGORMLogLevel(t, "warn")
 	g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{
 		Level: config_pb.GormLogger_INFO.Enum(), SlowThreshold: durationpb.New(200 * time.Millisecond), ParameterizedQueries: proto.Bool(true),
 	})
@@ -97,6 +118,47 @@ func TestGORMRequestDebugModuleAndFingerprint(t *testing.T) {
 	}
 }
 
+func TestGORMFingerprintUsesBoundTemplate(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("parameterized=%t", enabled), func(t *testing.T) {
+			base, path := newDatabaseFileLogger(t)
+			g := newGORMLogger(base, &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum(), ParameterizedQueries: proto.Bool(enabled)})
+			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "test.db")), &gorm.Config{Logger: g})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := raw.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			for i, field := range []string{"label", "label", "other"} {
+				err = db.WithContext(t.Context()).Exec("UPDATE missing_table SET "+field+" = ?", fmt.Sprintf("fixture-%d", i)).Error
+				if err == nil || !strings.Contains(err.Error(), "no such table") {
+					t.Fatalf("expected missing table: %v", err)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := string(data)
+			// 两个模板各自的 SHA-256 前 12 字节，同一模板的绑定值不同。
+			if enabled {
+				if strings.Contains(lines, "fixture-") || strings.Count(lines, "sql.fingerprint=4e1ebe85640521a7f58b9efa") != 2 || strings.Count(lines, "sql.fingerprint=182920405ae6a4f91d5b655e") != 1 {
+					t.Fatalf("unexpected template fingerprints: %s", lines)
+				}
+			} else if strings.Contains(lines, "sql.fingerprint=") || !strings.Contains(lines, "fixture-") {
+				t.Fatalf("unexpected unparameterized query: %s", lines)
+			}
+		})
+	}
+}
+
 func BenchmarkGORMQueryLogPolicy(b *testing.B) {
 	for _, tc := range []struct {
 		name, level string
@@ -106,11 +168,7 @@ func BenchmarkGORMQueryLogPolicy(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			base, path := newDatabaseFileLogger(b)
-			if err := foundationlog.ApplyRuntimeConfig(&foundationlog.RuntimeConfig{Modules: []foundationlog.ModulePolicy{
-				{Module: "database/gorm", Level: &tc.level},
-			}}); err != nil {
-				b.Fatal(err)
-			}
+			setGORMLogLevel(b, tc.level)
 			g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum(), ParameterizedQueries: proto.Bool(true)})
 			ctx := b.Context()
 			if tc.selected {

@@ -44,7 +44,7 @@ Repo 还实现 `databasequeue.ExtendedOperationsRepo` 时，`QueueOperations()` 
 | ListFailed | 当前 Repo 的失败记录，按 FailedAt、Task.ID 升序，最多 limit 条 | 无记录返回空切片 |
 | RetryFailed | 仅修改失败 Task.ID；清除失败和租约字段，Attempts=0，设置 Task.AvailableAt，保留其余任务数据 | `queue.ErrNotFound` |
 
-可选 `ErrorRepo`（框架 gorm Repo 已实现）提供 `ReleaseReservedWithError` / `FailReservedWithError`：所有权条件和状态变化与 ReleaseReserved / FailReserved 相同，并在同一次条件更新中覆盖 LastError / LastErrorAt（最近一次执行失败的错误原文，最多 `queue.MaxErrorMessageBytes` 字节、合法 UTF-8）；确认成功与人工 Retry 不清除。Store 因此实现 `queue.ErrorRecorder`，Repo 未实现 ErrorRepo 时退回普通释放与失败归档，错误原文只出现在 Worker 日志中。
+可选 `ErrorRepo`（框架 gorm Repo 已实现）提供 `ReleaseReservedWithError` / `FailReservedWithError`：所有权条件和状态变化与 ReleaseReserved / FailReserved 相同，并在同一次条件更新中覆盖 LastError / LastErrorAt（最近一次执行失败的错误原文，最多 `queue.MaxErrorMessageBytes` 字节、合法 UTF-8）；确认成功与人工 Retry 不清除。Store 因此实现 `queue.ErrorRecorder`，Repo 未实现 ErrorRepo 时退回普通释放与失败归档，不持久化错误原文。Worker 执行日志仅保留分类。若配置了 `OnFailed`，最终失败归档成功后仍可在回调中读取本次 `LastError`。
 
 多个 Worker 可能竞争同一个 Repo。Claim 的读取候选与更新必须通过事务/行锁或包含旧身份、token、到期状态的条件更新保证原子性；无条件更新会重复领取。业务 Handler 必须在数据库原子操作完成后执行，不跨业务执行持锁。具体同步机制、索引、竞争重试及公平性由业务实现，本包不提供数据库特定策略。
 

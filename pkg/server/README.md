@@ -658,12 +658,12 @@ HTTP 和 gRPC 一元请求返回结构化错误时，即使没有 cause，也可
 event=server.request.completed transport=http operation=/orders.Order/Create code=422 reason=VALIDATOR reason_code=422 error.source=order.go:52 error.metadata_keys=amount
 ```
 
-只有错误的状态码和 reason 与出口一致时才补充以下字段。普通 Go 错误、原生 gRPC 状态和客户端访问日志不增加这些字段。
+仅从与出口一致的归一化结构化错误中提取以下字段。超时归一化丢弃的业务码、栈和元数据不会进入摘要。普通 Go 错误、原生 gRPC 状态和客户端访问日志不增加这些字段。
 
 | 字段 | 含义 |
 | --- | --- |
 | `reason_code` | 错误显式携带的非空业务码，格式无效时沿用 `ReasonCode()` 的 HTTP 状态码回退规则。 |
-| `error.source` | 已有 `err_stack` 首帧的 Go 文件名和行号。缺失或无法识别时省略。原有 `caller` 仍指向写日志的中间件。 |
+| `error.source` | `SourceLocation()` 提取 `err_stack` 首帧的 Go 文件名（最多 255 字节）和行号（最多 10 位）。框架识别的远端栈、超限或无法识别的首帧均省略。原有 `caller` 仍指向写日志的中间件。 |
 | `error.metadata_keys` | 公开元数据的字段名，排序后用逗号分隔。仅保留以英文字母或下划线开头、由字母数字和 `_.-` 组成的名称及对应的 `{key}` 占位符。没有符合条件的键时省略。 |
 
 普通 INFO 只显示键名。需要查值时，沿用已有的日志级别和[请求调试](../request/README.md)机制。有符合条件的键时，`error.metadata` 以单行 JSON 记录过滤后的值。
@@ -675,7 +675,7 @@ event=server.request.completed transport=http operation=/orders.Order/Create cod
 
 例如，金额格式校验可显示 `error.metadata={"amount":"use plain decimal notation without redundant zeros"}`。仅允许已核对的固定键值组合，其他值统一记为 `[redacted]`。键名最多 64 字节，按字典序最多记录 16 项，超出项数标记 `error.metadata_truncated=true`。框架私有字段、错误消息及完整堆栈均不进入访问明细。
 
-键名本身也会出现在日志中。请使用固定键名，避免将秘密或用户输入原文放入元数据。现有 `filter_keys` 可用 `error.metadata` 隐藏整项明细，过滤器不递归解析 JSON。公网入口应清理外部传入的调试标记，鉴权后再按需设置。
+键名本身也会出现在日志中。请使用固定键名，避免将秘密或用户输入原文放入元数据。`filter_keys` 中的 `error.metadata` 只隐藏明细，`error.metadata_keys` 仍显示键名。使用 `error.metadata*` 可同时隐藏明细、键名和截断标记。过滤器不递归解析 JSON。公网入口应清理外部传入的调试标记，鉴权后再按需设置。
 
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 
