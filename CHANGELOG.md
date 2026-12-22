@@ -8,17 +8,13 @@
 
 - 修复队列误用 Worker 启动 Span 作为投递方的问题。追踪异常区分停机中止 `stopped`、续租丢失取消 `canceled` 与业务处理错误。
 
-- 访问日志按归一化结果提取业务码及元数据。新增 `(*errors.Error).SourceLocation()`，省略框架识别的远端栈、超长文件名和行号。
+- 新增 `errors.ResolveServerStatus`，同时读取服务端状态与对应的归一化结构化错误。`(*errors.Error).SourceLocation()` 省略框架识别的远端栈、超长文件名和行号。
 
-- GORM 启用参数化查询后，慢查询和失败查询增加 SQL 模板指纹 `sql.fingerprint`。
-
-- 修复 GORM `Scan` 绕过参数化日志配置的问题。开启参数化的连接在 `Scan` 日志和指纹中保留占位符，显式关闭时保持原行为。
-
-- 访问日志的调试元数据仅展示已知固定校验文案，其他值一律隐藏，并限制键长和条目数。
+- 修复 GORM `Scan` 绕过参数化日志配置的问题。开启参数化的连接在 `Scan` 日志中保留占位符，显式关闭时保持原行为。
 
 - 队列任务存在有效投递链路时，执行、业务、重试、终态和写回故障日志均附带 `dispatch.trace.id`，不改变任务独立 Trace。
 
-- HTTP 和 gRPC 一元请求的 `server.request.completed` 在结构化错误提供相应信息时附加业务码 `reason_code`、首帧文件名和行号 `error.source`、公开元数据键名 `error.metadata_keys`。普通 INFO 不记录元数据值。开启 DEBUG 后由 `server.request.diagnosed` 输出脱敏的 `error.metadata`，请求调试优先在原摘要中展开一次。无需新增配置。升级前请检查自定义元数据是否包含敏感输入，`filter_keys` 中的 `error.metadata` 只过滤明细，使用 `error.metadata*` 可同时过滤键名与截断标记。
+- HTTP 和 gRPC 一元请求的 `server.request.completed` 在结构化错误提供相应信息时附加业务码 `reason_code`、首帧文件名和行号 `error.source`、公开元数据键名 `error.metadata_keys`。包括调试在内的所有级别都不展开公开元数据的值。请避免用敏感信息作键名，可用 `filter_keys` 的 `error.metadata*` 规则隐藏键名和截断标记。
 
 <!-- changelog:auto:start -->
 ### 提交记录

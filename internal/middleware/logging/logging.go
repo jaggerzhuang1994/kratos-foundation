@@ -2,7 +2,6 @@ package logging
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/go-kratos/kratos/v2/transport/http"
 	"github.com/gorilla/websocket"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/deadline"
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	foundationhttp "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/transport/http"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
@@ -161,7 +159,7 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 			if attempt != nil {
 				attemptNumber = attempt.number
 			}
-			state := requestStatus(ctx, err, client, kind)
+			state, se := requestStatus(ctx, err, client, kind)
 			writeCompleted := func(final bool) {
 				fields := []any{
 					"event", component + ".request.completed",
@@ -172,18 +170,8 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					"duration", duration,
 					"msg", "request completed",
 				}
-				if !client && err != nil {
-					var detail log.Valuer
-					fields, detail = appendErrorFields(fields, err, state)
-					// 请求调试沿用原摘要。普通请求由 DEBUG 事件遵守模块和各输出端的级别限制。
-					if detail != nil && request.IsDebug(ctx) {
-						fields = append(fields, "error.metadata", log.DebugOnly(detail))
-					} else if detail != nil {
-						requestLog.Debugw("event", "server.request.diagnosed",
-							"transport", kind.String(), "operation", operation,
-							"code", state.HTTPCode, "reason", state.Reason,
-							"error.metadata", log.DebugOnly(detail), "msg", "request error metadata")
-					}
+				if se != nil {
+					fields = appendErrorFields(fields, se)
 				}
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
@@ -221,71 +209,34 @@ const (
 	maxMetadataKeyBytes = 64
 )
 
-// 公开响应可能回显输入。只放行已知的固定校验文案，不根据字符集推断任意输入安全。
-func diagnosticValue(key, value string) string {
-	switch key {
-	case "amount":
-		if value == "use plain decimal notation without redundant zeros" {
-			return value
-		}
-	case "field":
-		if value == "amount" || value == "price" {
-			return value
-		}
-	case "rule":
-		if value == "positive" || value == "required" {
-			return value
-		}
-	}
-	return "[redacted]"
-}
-
-// appendErrorFields 只读取与出口状态一致的结构化错误，明细延迟到调试日志实际求值时编码。
-func appendErrorFields(fields []any, err error, state foundationerrors.Status) ([]any, log.Valuer) {
-	source := errstatus.Resolve(err).Local
-	if source == nil || int(source.GetCode()) != state.HTTPCode || source.GetReason() != state.Reason {
-		return fields, nil
-	}
-	// 即使 code 和 reason 一样，超时归一化也可能丢弃原错误的业务码、元数据和栈。
-	// 这里已限定为本地结构化错误，HTTP 和 gRPC 对此共用 Normalize。
-	se := foundationerrors.FromError(foundationerrors.Normalize(err))
+func appendErrorFields(fields []any, se *foundationerrors.Error) []any {
 	if se.Metadata["reason_code"] != "" {
 		fields = append(fields, "reason_code", se.ReasonCode())
 	}
 	if location := se.SourceLocation(); location != "" {
 		fields = append(fields, "error.source", location)
 	}
-	// PublicMetadata 返回独立副本，过滤调试字段不会改变响应。
-	md := se.PublicMetadata()
-	keys := []string{}
-	for key := range md {
+	var keys []string
+	for key := range se.PublicMetadata() {
 		if len(key) > maxMetadataKeyBytes || !metadataKey.MatchString(key) {
 			continue
 		}
 		keys = append(keys, key)
 	}
 	if len(keys) == 0 {
-		return fields, nil
+		return fields
 	}
 	slices.Sort(keys)
 	if len(keys) > maxMetadataKeys {
 		keys = keys[:maxMetadataKeys]
 		fields = append(fields, "error.metadata_truncated", true)
 	}
-	fields = append(fields, "error.metadata_keys", strings.Join(keys, ","))
-	return fields, func(context.Context) any {
-		details := make(map[string]string, len(keys))
-		for _, key := range keys {
-			details[key] = diagnosticValue(key, md[key])
-		}
-		data, _ := json.Marshal(details)
-		return string(data)
-	}
+	return append(fields, "error.metadata_keys", strings.Join(keys, ","))
 }
 
-func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) foundationerrors.Status {
+func requestStatus(ctx context.Context, err error, client bool, kind transport.Kind) (foundationerrors.Status, *foundationerrors.Error) {
 	if client {
-		return foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx))
+		return foundationerrors.ClientStatus(err, kind, foundationhttp.ReceivedStatus(ctx)), nil
 	}
-	return foundationerrors.ServerStatus(err, kind)
+	return foundationerrors.ResolveServerStatus(err, kind)
 }

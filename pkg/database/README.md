@@ -377,8 +377,6 @@ GORM 上游的日志配置没有 Debug 档：`silent` 不生成 SQL 日志；当
 
 [GORM 队列仓储](../../contrib/queue/database/gorm/README.md#sql-日志) 使用 Foundation logger 时，只有领取候选任务的查询会将查无记录视为正常空轮询并省略普通零行 SQL。空轮询慢查询仍记 WARN，数据库错误按原策略记录。其他普通队列 SQL 在独立会话中从 INFO 降为 DEBUG，共享连接上的业务 SQL 级别不变。查看普通队列 SQL 仍需 GORM `gorm.logger.level: info` 开启生成，且 Foundation 模块策略及对应输出端允许 DEBUG。
 
-对开启参数化的慢查询和失败查询，`sql.fingerprint` 为 SQL 模板原文 SHA-256 的前 24 位十六进制字符。空格、占位符个数不同的语句分开统计。可结合 caller 和 trace.id 排查同一模板。绑定参数不会参与计算，直接拼入 SQL 的字面量仍会出现在日志中。
-
 定向调试可将 GORM 设置为 INFO，`parameterized_queries` 设为 true，`slow_threshold` 设为 0.2s，并在 `log.modules` 中先于通配规则加入 `{module: database/gorm, level: warn}`。输出端允许 INFO 时，普通请求只显示慢查询和错误，request-debug 还显示普通查询。这会有生成 INFO 的开销，不能解除模块禁用或输出端限制。
 
 `parameterized_queries: true` 让日志的 `sql` 字段保留占位符，包括 `Raw(...).Scan(...)` 和 `Where(...).Scan(...)`。各连接独立应用该配置。未配置时，`prod` 和未开 `APP_DEBUG` 的 `pre` 默认开启，`local`/`dev`/`test` 默认关闭。显式配置始终优先。设为 `false` 时，GORM 可能把实际参数写入 `sql` 字段，应确保其中不包含令牌、密码和个人信息。

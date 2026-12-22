@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -237,10 +236,10 @@ func TestAccessLogsOmitBodiesAndErrorDetails(t *testing.T) {
 func TestServerAccessLogErrorMetadata(t *testing.T) {
 	t.Setenv("APP_ENV", "prod")
 	md := map[string]string{
-		"amount": "raw-input", "ga_code": "secret-otp", "reason_code": "42201",
-		"err_stack": "\nprivate-function\n\t/private-dir/api_project.go:925\nprivate-stack", "http_code": "422", "http_header": "private-header",
+		"field": "raw-input", "input": "private-input", "reason_code": "42201",
+		"err_stack": "\nprivate-function\n\t/private-dir/handler.go:42\nprivate-stack", "http_code": "422", "http_header": "private-header",
 		"http_headers": "private-headers", "http_data": "private-data", "validation_error": "private-validation",
-		"bad\nkey": "private-value", "{accuracy}": "private-accuracy",
+		"bad\nkey": "private-value", "{limit}": "private-accuracy",
 	}
 	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
 	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md).WithCause(errors.New("private-cause"))
@@ -264,7 +263,7 @@ func TestServerAccessLogErrorMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			line := string(data)
-			for _, want := range []string{"code=422 reason=VALIDATOR ", "reason_code=42201", "error.source=api_project.go:925", "error.metadata_keys=amount,ga_code,{accuracy}"} {
+			for _, want := range []string{"code=422 reason=VALIDATOR ", "reason_code=42201", "error.source=handler.go:42", "error.metadata_keys=field,input,{limit}"} {
 				if !strings.Contains(line, want) {
 					t.Fatalf("missing %q: %s", want, line)
 				}
@@ -272,7 +271,7 @@ func TestServerAccessLogErrorMetadata(t *testing.T) {
 			if strings.Count(line, "event=server.request.completed") != 1 || strings.ContainsAny(strings.TrimSpace(line), "\r\n") {
 				t.Fatalf("expected a single access event: %s", line)
 			}
-			for _, private := range []string{"raw-input", "secret-otp", "private-"} {
+			for _, private := range []string{"raw-input", "private-"} {
 				if strings.Contains(line, private) {
 					t.Fatalf("access log disclosed %q: %s", private, line)
 				}
@@ -281,130 +280,55 @@ func TestServerAccessLogErrorMetadata(t *testing.T) {
 	}
 }
 
-func TestAccessLogMetadataDebugModes(t *testing.T) {
-	t.Setenv("APP_ENV", "prod")
-	const hint = "use plain decimal notation without redundant zeros"
-	md := map[string]string{
-		"amount": hint, "field": "price", "reason_code": "422",
-		"err_stack": "private-stack", "http_headers": "private-headers",
-		"ga_code": "private-otp", "email": "private-email", "accessToken": "private-token",
-		"custom": "private-input", "password": "private-password", "bad\nkey": "private-key",
-	}
-	legacy := kratoserrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
-	local := foundationerrors.New(422, "VALIDATOR", "private-message").WithMetadata(md)
+func TestAccessLogMetadataKeysOnly(t *testing.T) {
+	rejected := foundationerrors.New(422, "INVALID", "invalid").WithMetadata(map[string]string{
+		"field": "private-input", "rule": "required",
+	})
 	for _, tc := range []struct {
-		name                string
-		debug, requestDebug bool
-		err                 error
-		wantEvent           string
+		name                        string
+		debug, requestDebug, filter bool
 	}{
-		{"info", false, false, legacy, ""},
-		{"debug", true, false, fmt.Errorf("wrapped: %w", legacy), "server.request.diagnosed"},
-		{"request debug", false, true, local, "server.request.completed"},
-		{"both", true, true, legacy, "server.request.completed"},
+		{"info", false, false, false},
+		{"debug", true, false, false},
+		{"request debug", false, true, false},
+		{"both", true, true, false},
+		{"filtered", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, path := newTestLogger(t)
 			if tc.debug {
 				logger = logger.WithLevel(kratoslog.LevelDebug)
 			}
-			ctx := transport.NewServerContext(t.Context(), &testGRPCTransport{operation: "/orders/Create"})
+			if tc.filter {
+				logger = logger.WithFilterKeys("error.metadata*")
+			}
+			ctx := t.Context()
 			if tc.requestDebug {
 				ctx = request.WithDebug(ctx)
 			}
-			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, tc.err })
-			if _, err := handler(ctx, sensitiveRequest{}); err != tc.err {
+			handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
+			if _, err := handler(ctx, nil); err != rejected {
 				t.Fatalf("handler error changed: %v", err)
 			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			logs := string(data)
-			if strings.Contains(logs, "private-") || strings.Count(logs, "event=server.request.completed") != 1 {
-				t.Fatalf("sensitive data or duplicate summary: %s", logs)
-			}
-			if tc.wantEvent == "" {
-				if strings.Contains(logs, "error.metadata=") || strings.Contains(logs, hint) {
-					t.Fatalf("ordinary info contains detail: %s", logs)
-				}
-				return
-			}
-			if strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, hint) != 1 {
-				t.Fatalf("expected detail exactly once: %s", logs)
-			}
-			for line := range strings.SplitSeq(logs, "\n") {
-				if strings.Contains(line, hint) && (!strings.Contains(line, "event="+tc.wantEvent) ||
-					!strings.Contains(line, "operation=/orders/Create") || !strings.Contains(line, `"field":"price"`) ||
-					!tc.requestDebug && !strings.HasPrefix(line, "DEBUG ")) {
-					t.Fatalf("unexpected diagnostic: %s", line)
-				}
+			line := strings.TrimSpace(string(data))
+			if strings.ContainsAny(line, "\r\n") || !strings.Contains(line, "event=server.request.completed") ||
+				strings.Contains(line, "error.metadata_keys=field,rule") == tc.filter ||
+				strings.Contains(line, "error.metadata=") || strings.Contains(line, "private-input") || strings.Contains(line, "required") {
+				t.Fatalf("unexpected access summary: %s", line)
 			}
 		})
 	}
-	if legacy.Metadata["ga_code"] != "private-otp" || local.Metadata["email"] != "private-email" {
+	if rejected.Metadata["field"] != "private-input" || rejected.Metadata["rule"] != "required" {
 		t.Fatal("logging changed response metadata")
 	}
 }
 
-func TestConcurrentRequestDebugIsolation(t *testing.T) {
-	logger, path := newTestLogger(t)
-	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(map[string]string{"field": "price", "input": "private-value"})
-	handler := Server(logger, nil)(func(context.Context, any) (any, error) { return nil, rejected })
-	var group sync.WaitGroup
-	for i := range 32 {
-		group.Go(func() {
-			ctx := t.Context()
-			if i%2 == 0 {
-				ctx = request.WithDebug(ctx)
-			}
-			ctx = foundationlog.WithKv(ctx, "selected", i%2 == 0)
-			if _, err := handler(ctx, nil); err != rejected {
-				t.Error("response changed")
-			}
-		})
-	}
-	group.Wait()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(data), "error.metadata=") != 16 || strings.Count(string(data), "server.request.completed") != 32 {
-		t.Fatal("unexpected diagnostic count")
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.Contains(line, "private-value") || strings.Contains(line, "selected=true") != strings.Contains(line, "price") {
-			t.Fatalf("diagnostic escaped request: %s", line)
-		}
-	}
-}
-
-func TestRequestDebugMasksRejectedInputAndHonorsFilters(t *testing.T) {
-	logger, path := newTestLogger(t)
-	rejected := kratoserrors.New(422, "VALIDATOR", "invalid").WithMetadata(map[string]string{
-		"amount": "raw-input", "rule": "positive\namount",
-	}).WithCause(errors.New("parse failed"))
-	for _, l := range []foundationlog.Logger{logger, logger.WithFilterKeys("error.metadata"), logger.WithFilterKeys("error.metadata*")} {
-		handler := Server(l, nil)(func(context.Context, any) (any, error) { return nil, rejected })
-		if _, err := handler(request.WithDebug(t.Context()), nil); err != rejected {
-			t.Fatalf("handler error changed: %v", err)
-		}
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs := string(data)
-	if strings.Contains(logs, "raw-input") || strings.Contains(logs, "parse failed") ||
-		strings.Count(logs, "error.metadata=") != 1 || strings.Count(logs, "error.metadata_keys=") != 2 ||
-		strings.Count(logs, "event=server.request.completed") != 3 ||
-		!strings.Contains(logs, `"amount":"[redacted]","rule":"[redacted]"`) {
-		t.Fatalf("unexpected filtered diagnostics: %s", logs)
-	}
-}
-
-func TestDiagnosticMetadataBounds(t *testing.T) {
-	md := map[string]string{"amount": strings.Repeat("private-", 1024), strings.Repeat("x", 65): "private-key"}
+func TestAccessLogMetadataKeyBounds(t *testing.T) {
+	md := map[string]string{"attr": strings.Repeat("private-", 1024), strings.Repeat("a", 65): "private-key"}
 	for i := range 30 {
 		md[fmt.Sprintf("custom%02d", i)] = "private-value"
 	}
@@ -420,8 +344,8 @@ func TestDiagnosticMetadataBounds(t *testing.T) {
 	}
 	line := string(data)
 	if !strings.Contains(line, "error.metadata_truncated=true") || strings.Contains(line, "private-") ||
-		strings.Contains(line, "custom15") || strings.Count(line, "[redacted]") != 16 ||
-		len(rejected.Metadata["amount"]) != 8192 || rejected.Metadata["custom29"] != "private-value" {
+		strings.Contains(line, "custom15") || !strings.Contains(line, "custom14") || strings.Contains(line, strings.Repeat("a", 65)) ||
+		len(rejected.Metadata["attr"]) != 8192 || rejected.Metadata["custom29"] != "private-value" {
 		t.Fatalf("unexpected bounded metadata: %s", line)
 	}
 }
@@ -489,7 +413,7 @@ func TestAccessLogErrorSourceScope(t *testing.T) {
 func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
 	t.Setenv("APP_ENV", "prod")
 	original := foundationerrors.New(504, "DEADLINE_EXCEEDED", "timeout").
-		WithReasonCode(50401).WithMetadata(map[string]string{"field": "price"}).WithErrStack()
+		WithReasonCode(50401).WithMetadata(map[string]string{"field": "input"}).WithErrStack()
 	for _, tc := range []struct {
 		name     string
 		err      error
@@ -499,7 +423,7 @@ func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
 		{"normalized timeout", original.WithCause(context.DeadlineExceeded), 504},
 		{"joined timeout", errors.Join(original, context.DeadlineExceeded), 504},
 		{"delivered timeout", foundationerrors.NewHTTPResponseError(504, "DEADLINE_EXCEEDED", "timeout").
-			WithReasonCode(50401).WithMetadata(map[string]string{"field": "price"}).WithCause(context.DeadlineExceeded), 50401},
+			WithReasonCode(50401).WithMetadata(map[string]string{"field": "input"}).WithCause(context.DeadlineExceeded), 50401},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
 		for _, tr := range []transport.Transporter{&testHTTPTransport{request: req}, &testGRPCTransport{operation: "/test/Timeout"}} {
@@ -513,7 +437,7 @@ func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
 				}
 				if tr.Kind() == transport.KindGRPC {
 					wire := foundationerrors.FromError(foundationerrors.GRPCStatus(foundationerrors.NormalizeGRPC(err)).Err())
-					if wire.ReasonCode() != tc.wantCode || (wire.Metadata["field"] == "price") != (tc.wantCode == 50401) {
+					if wire.ReasonCode() != tc.wantCode || (wire.Metadata["field"] == "input") != (tc.wantCode == 50401) {
 						t.Fatalf("unexpected gRPC response: %v", wire)
 					}
 				} else {
@@ -531,7 +455,7 @@ func TestAccessLogMetadataFollowsNormalizedTimeout(t *testing.T) {
 				if !strings.Contains(line, "code=504 reason=DEADLINE_EXCEEDED") {
 					t.Fatalf("missing timeout summary: %s", line)
 				}
-				for _, field := range []string{"reason_code=50401", "error.metadata_keys=field", "error.metadata="} {
+				for _, field := range []string{"reason_code=50401", "error.metadata_keys=field"} {
 					if strings.Contains(line, field) != (tc.wantCode == 50401) {
 						t.Errorf("unexpected %q in %s", field, line)
 					}
@@ -590,7 +514,7 @@ func TestClientLogStatusPrefersReceivedProtocolState(t *testing.T) {
 		{"gRPC success status attached to error", transport.KindGRPC, foundationerrors.New(200, "INVALID", "internal"), 500, "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := requestStatus(t.Context(), tc.err, true, tc.kind)
+			got, _ := requestStatus(t.Context(), tc.err, true, tc.kind)
 			if got.HTTPCode != tc.code || got.Reason != tc.reason {
 				t.Fatalf("status = %d %s, want %d %s", got.HTTPCode, got.Reason, tc.code, tc.reason)
 			}

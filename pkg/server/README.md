@@ -652,10 +652,10 @@ flowchart TD
 
 服务端访问摘要使用 `INFO event=server.request.completed`，从同一个归一化错误读取 `code` 和 `reason`。客户端摘要根据已交付的响应或本地错误记录调用结果。详见 [客户端日志](../client/README.md)。
 
-HTTP 和 gRPC 一元请求返回结构化错误时，即使没有 cause，也可以在原访问摘要中定位拒绝位置。例如，两个金额校验都返回 422 时，按部署版本查找 `error.source` 对应的代码行即可区分规则。
+HTTP 和 gRPC 一元请求返回结构化错误时，可以根据部署版本和首帧位置定位错误来源。
 
 ```text
-event=server.request.completed transport=http operation=/orders.Order/Create code=422 reason=VALIDATOR reason_code=422 error.source=order.go:52 error.metadata_keys=amount
+event=server.request.completed transport=http operation=/example.Service/Update code=422 reason=INVALID reason_code=42201 error.source=handler.go:42 error.metadata_keys=field,rule
 ```
 
 仅从与出口一致的归一化结构化错误中提取以下字段。超时归一化丢弃的业务码、栈和元数据不会进入摘要。普通 Go 错误、原生 gRPC 状态和客户端访问日志不增加这些字段。
@@ -666,16 +666,9 @@ event=server.request.completed transport=http operation=/orders.Order/Create cod
 | `error.source` | `SourceLocation()` 提取 `err_stack` 首帧的 Go 文件名（最多 255 字节）和行号（最多 10 位）。框架识别的远端栈、超限或无法识别的首帧均省略。原有 `caller` 仍指向写日志的中间件。 |
 | `error.metadata_keys` | 公开元数据的字段名，排序后用逗号分隔。仅保留以英文字母或下划线开头、由字母数字和 `_.-` 组成的名称及对应的 `{key}` 占位符。没有符合条件的键时省略。 |
 
-普通 INFO 只显示键名。需要查值时，沿用已有的日志级别和[请求调试](../request/README.md)机制。有符合条件的键时，`error.metadata` 以单行 JSON 记录过滤后的值。
+所有级别的访问摘要都只记录公开元数据的键名，开启 DEBUG 或[请求调试](../request/README.md)也不会输出这些键的值。超过 64 字节的键会被忽略。符合条件的键超过 16 个时，保留排序后的前 16 个并标记 `error.metadata_truncated=true`。
 
-| 调试方式 | 明细位置 |
-| --- | --- |
-| 未开启请求调试，服务端和输出端均允许 DEBUG | 单独的 `DEBUG event=server.request.diagnosed`，可按 `trace.id` 关联访问摘要。 |
-| 当前请求启用了 request-debug，包括同时开启 DEBUG | 在该请求的 `INFO event=server.request.completed` 上展开一次。无需让输出端接收 DEBUG，但仍须允许 INFO。 |
-
-例如，金额格式校验可显示 `error.metadata={"amount":"use plain decimal notation without redundant zeros"}`。仅允许已核对的固定键值组合，其他值统一记为 `[redacted]`。键名最多 64 字节，按字典序最多记录 16 项，超出项数标记 `error.metadata_truncated=true`。框架私有字段、错误消息及完整堆栈均不进入访问明细。
-
-键名本身也会出现在日志中。请使用固定键名，避免将秘密或用户输入原文放入元数据。`filter_keys` 中的 `error.metadata` 只隐藏明细，`error.metadata_keys` 仍显示键名。使用 `error.metadata*` 可同时隐藏明细、键名和截断标记。过滤器不递归解析 JSON。公网入口应清理外部传入的调试标记，鉴权后再按需设置。
+请使用固定键名，避免将用户输入或敏感信息用作键名。将 `error.metadata*` 加入 `filter_keys` 可同时隐藏键名和截断标记。
 
 `ERROR event=server.request.panic.recovered` 始终记录 `panic_type`、`panic`（panic 值）与 `stack`，且不受任何日志级别限制（见 [log](../log/README.md)）；不记录请求参数或正文，返回给调用方的错误不带 panic 值。链上登记两层恢复：`recovery`（最外层）兜住所有中间件的 panic，`recovery.traced`（访问日志之内）在服务端 span 内恢复业务、自定义中间件、校验与限流的 panic，日志因此带 `trace.id`，恢复出的 500 仍经过访问日志与请求指标；一次 panic 只记录一次，不再追加 `server.request.failed`。panic 值来自业务代码，不应把密钥等不能进日志的数据放进 panic。状态码、业务码、cause 和传输过滤的兼容边界见 [errors](../errors/README.md)。
 

@@ -66,8 +66,8 @@ func TestGORMLoggerWritesStructuredQueries(t *testing.T) {
 	}
 }
 
-func TestGORMRequestDebugModuleAndFingerprint(t *testing.T) {
-	t.Run("warn policy", testGORMRequestDebugModuleAndFingerprint)
+func TestGORMRequestDebugModule(t *testing.T) {
+	t.Run("warn policy", testGORMRequestDebugModule)
 	// 上一用例的模块策略不能改变随后构造的 Logger。
 	base, path := newDatabaseFileLogger(t)
 	base.WithModule("database/gorm").Info("ordinary query")
@@ -91,7 +91,7 @@ func setGORMLogLevel(t testing.TB, level string) {
 	})
 }
 
-func testGORMRequestDebugModuleAndFingerprint(t *testing.T) {
+func testGORMRequestDebugModule(t *testing.T) {
 	base, path := newDatabaseFileLogger(t)
 	setGORMLogLevel(t, "warn")
 	g := newGORMLogger(base.WithModule("database/gorm"), &config_pb.GormLogger{
@@ -108,14 +108,9 @@ func testGORMRequestDebugModuleAndFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "INFO ") || strings.Contains(lines[0], "sql.fingerprint") ||
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "INFO ") ||
 		!strings.HasPrefix(lines[1], "WARN ") || !strings.HasPrefix(lines[2], "ERROR ") {
 		t.Fatalf("query levels: %s", data)
-	}
-	_, slow, found := strings.Cut(lines[1], "sql.fingerprint=")
-	_, failed, _ := strings.Cut(lines[2], "sql.fingerprint=")
-	if !found || len(slow) < 24 || !strings.HasPrefix(failed, slow[:24]) {
-		t.Fatalf("fingerprints: %s", data)
 	}
 }
 
@@ -158,52 +153,9 @@ func TestGORMScanRespectsConnectionParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := string(data)
-	// 两次失败的绑定值不同，指纹都应来自 SELECT * FROM `missing_table` WHERE email = ?。
 	if strings.Contains(logs, "scan-input-main") || strings.Count(logs, "scan-input-plain") != 2 ||
-		strings.Count(logs, "sql=SELECT ?") != 2 || strings.Count(logs, "sql.fingerprint=") != 2 ||
-		strings.Count(logs, "sql.fingerprint=15327938a06cc527dd4d9f99") != 2 {
+		strings.Count(logs, "sql=SELECT ?") != 2 || strings.Count(logs, "WHERE email = ?") != 2 {
 		t.Fatalf("Scan ignored per-connection parameterization: %s", logs)
-	}
-}
-
-func TestGORMFingerprintUsesBoundTemplate(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		t.Run(fmt.Sprintf("parameterized=%t", enabled), func(t *testing.T) {
-			base, path := newDatabaseFileLogger(t)
-			g := newGORMLogger(base, &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum(), ParameterizedQueries: proto.Bool(enabled)})
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "test.db")), &gorm.Config{Logger: g})
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := db.DB()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := raw.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			for i, field := range []string{"label", "label", "other"} {
-				err = db.WithContext(t.Context()).Exec("UPDATE missing_table SET "+field+" = ?", fmt.Sprintf("fixture-%d", i)).Error
-				if err == nil || !strings.Contains(err.Error(), "no such table") {
-					t.Fatalf("expected missing table: %v", err)
-				}
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lines := string(data)
-			// 两个模板各自的 SHA-256 前 12 字节，同一模板的绑定值不同。
-			if enabled {
-				if strings.Contains(lines, "fixture-") || strings.Count(lines, "sql.fingerprint=4e1ebe85640521a7f58b9efa") != 2 || strings.Count(lines, "sql.fingerprint=182920405ae6a4f91d5b655e") != 1 {
-					t.Fatalf("unexpected template fingerprints: %s", lines)
-				}
-			} else if strings.Contains(lines, "sql.fingerprint=") || !strings.Contains(lines, "fixture-") {
-				t.Fatalf("unexpected unparameterized query: %s", lines)
-			}
-		})
 	}
 }
 
@@ -326,7 +278,6 @@ func TestGORMQueuePollOnlySkipsNormalEmptyResults(t *testing.T) {
 	base, path := newDatabaseFileLogger(t)
 	g := newGORMLogger(base, &config_pb.GormLogger{
 		Level:                     config_pb.GormLogger_INFO.Enum(),
-		ParameterizedQueries:      proto.Bool(true),
 		SlowThreshold:             durationpb.New(time.Second),
 		IgnoreRecordNotFoundError: proto.Bool(false),
 	}).(*gormLogger)
@@ -368,10 +319,6 @@ func TestGORMQueuePollOnlySkipsNormalEmptyResults(t *testing.T) {
 			level, _, _ := strings.Cut(line, " ")
 			if level != tc.want {
 				t.Fatalf("want level %q, got %q", tc.want, line)
-			}
-			wantFingerprint := tc.want == "WARN" || tc.want == "ERROR"
-			if strings.Contains(line, "sql.fingerprint=") != wantFingerprint {
-				t.Errorf("want fingerprint=%t, got %q", wantFingerprint, line)
 			}
 		})
 	}

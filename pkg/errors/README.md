@@ -40,6 +40,8 @@ WithCause(cause)
 
 ## 读取错误
 
+只需要服务端状态时使用 `ServerStatus(err, kind)`。同时读取结构化字段时可用 `state, se := ResolveServerStatus(err, kind)`，两者共用同一次归一化结果。没有本地结构化错误，或归一化改变了状态码或原因时，`se` 为 `nil`。即使状态码和原因相同，超时归一化也可能丢弃原有字段。`se` 可能与输入共享数据，只供读取，不能直接公开。
+
 `SourceLocation()` 只识别 `err_stack` 首帧，返回 `文件名.go:行号`。文件名含扩展名最多 255 字节，行号为最多 10 位的正整数。缺失、格式不符、框架解码的 HTTP 响应或从 gRPC `ErrorInfo` 恢复的远端栈返回空串。旧版错误直接传入的 `err_stack` 无来源标记，仍按相同格式和长度限制解析。请勿把不可信内容写入该字段。
 
 如果 error 接口持有带类型的空指针，`FromError` 和字段读取函数沿用 nil 的返回值，`WithCause` 忽略这个空指针。此时原始接口仍然非 nil，服务端 `Normalize` 会返回安全的 500。包装链和 `errors.Join` 中的空指针会被跳过，其他分支仍参与状态选择。
