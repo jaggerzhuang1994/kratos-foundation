@@ -381,7 +381,7 @@ GORM 上游的日志配置没有 Debug 档：`silent` 不生成 SQL 日志；当
 
 定向调试可将 GORM 设置为 INFO，`parameterized_queries` 设为 true，`slow_threshold` 设为 0.2s，并在 `log.modules` 中先于通配规则加入 `{module: database/gorm, level: warn}`。输出端允许 INFO 时，普通请求只显示慢查询和错误，request-debug 还显示普通查询。这会有生成 INFO 的开销，不能解除模块禁用或输出端限制。
 
-`parameterized_queries: true` 会保留 SQL 占位符而不记录参数值。未配置时按环境取默认值，与错误堆栈的诊断出口约束一致：`prod` 和未开 `APP_DEBUG` 的 `pre` 默认 `true`，`local`/`dev`/`test` 默认 `false` 以便排查；显式配置始终优先。设为 `false` 时，GORM 可能把实际参数写入 `sql` 字段，应确保其中不包含令牌、密码和个人信息。
+`parameterized_queries: true` 让日志的 `sql` 字段保留占位符，包括 `Raw(...).Scan(...)` 和 `Where(...).Scan(...)`。各连接独立应用该配置。未配置时，`prod` 和未开 `APP_DEBUG` 的 `pre` 默认开启，`local`/`dev`/`test` 默认关闭。显式配置始终优先。设为 `false` 时，GORM 可能把实际参数写入 `sql` 字段，应确保其中不包含令牌、密码和个人信息。
 
 ```mermaid
 flowchart TD

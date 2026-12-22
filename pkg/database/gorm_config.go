@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -97,6 +98,25 @@ type gormLogger struct {
 	filter  gorm.ParamsFilter
 	handler *gormLogHandler
 	config  gormlogger.Config
+}
+
+// Scan 会为本次 Rows 调用创建临时 Recorder，在转给原 Logger 前就已展开参数。
+// 只包装当前连接上的临时记录器，保留其 Trace，不改进程共享的 RecorderParamsFilter。
+type parameterizedRecorder struct {
+	gormlogger.Interface
+}
+
+func (parameterizedRecorder) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	return sql, nil
+}
+
+func filterScanParameters(tx *gorm.DB) {
+	// GORM 的 Recorder 类型未导出。普通 Row/Rows 和自定义 Logger 继续使用原有过滤逻辑。
+	if reflect.TypeOf(tx.Logger) == reflect.TypeOf(&gormlogger.Recorder) {
+		cfg := *tx.Config
+		cfg.Logger = parameterizedRecorder{tx.Logger}
+		tx.Config = &cfg
+	}
 }
 
 func newGORMLoggerWithHandler(handler *gormLogHandler, config gormlogger.Config) *gormLogger {

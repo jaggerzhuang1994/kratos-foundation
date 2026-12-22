@@ -98,6 +98,11 @@ func newManagerWithDrivers(
 		if err != nil {
 			return fail(fmt.Errorf("open database connection %q: %w", name, err))
 		}
+		if effective.GetLogger().GetParameterizedQueries() {
+			if err := db.Callback().Row().After("gorm:row").Register("foundation:scan_parameters", filterScanParameters); err != nil {
+				return fail(fmt.Errorf("register scan parameter filter for %q: %w", name, err))
+			}
+		}
 		if len(connection.GetReadReplicas()) > 0 {
 			replicas, err := connectionFactory.makeReplicas(name, connection)
 			if err != nil {

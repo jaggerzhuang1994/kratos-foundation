@@ -16,6 +16,7 @@ import (
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	databasequeue "github.com/jaggerzhuang1994/kratos-foundation/v2/contrib/queue/database"
 	queuegorm "github.com/jaggerzhuang1994/kratos-foundation/v2/contrib/queue/database/gorm"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
@@ -115,6 +116,53 @@ func testGORMRequestDebugModuleAndFingerprint(t *testing.T) {
 	_, failed, _ := strings.Cut(lines[2], "sql.fingerprint=")
 	if !found || len(slow) < 24 || !strings.HasPrefix(failed, slow[:24]) {
 		t.Fatalf("fingerprints: %s", data)
+	}
+}
+
+func TestGORMScanRespectsConnectionParameters(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	base, path := newDatabaseFileLogger(t)
+	conf := &config_pb.Database{
+		Default: proto.String("main"),
+		Gorm:    &config_pb.Gorm{Logger: &config_pb.GormLogger{Level: config_pb.GormLogger_INFO.Enum()}},
+		Connections: map[string]*config_pb.DBConnection{
+			"main": {Driver: proto.String("sqlite3"), Dsn: ":memory:"},
+			"plain": {Driver: proto.String("sqlite3"), Dsn: ":memory:", Gorm: &config_pb.Gorm{
+				Logger: &config_pb.GormLogger{ParameterizedQueries: proto.Bool(false)},
+			}},
+		},
+		Metrics: &config_pb.GormMetrics{Disable: proto.Bool(true)},
+	}
+	driver := new(recordingSQLiteDriver)
+	m, cleanup, err := newManagerWithDrivers(base, testconfig.New(t, "database", conf), managerTestAppInfo{},
+		newManagerTracingProvider(true), newManagerMetricsProvider(), map[string]DriverFactory{"sqlite3": driver.open})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+
+	// 交替使用两个连接，Scan 的临时日志记录器不能改变其他连接的参数策略。
+	for i, name := range []string{"main", "plain", "main"} {
+		db := m.Connection(UseConnection(t.Context(), name))
+		var got string
+		value := fmt.Sprintf("scan-input-%s-%d", name, i)
+		if err := db.Raw("SELECT ?", value).Scan(&got).Error; err != nil || got != value {
+			t.Fatalf("Scan returned %q, err=%v", got, err)
+		}
+		if err := db.Table("missing_table").Where("email = ?", value).Scan(&got).Error; err == nil || !strings.Contains(err.Error(), "no such table") {
+			t.Fatalf("expected missing table, got %v", err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(data)
+	// 两次失败的绑定值不同，指纹都应来自 SELECT * FROM `missing_table` WHERE email = ?。
+	if strings.Contains(logs, "scan-input-main") || strings.Count(logs, "scan-input-plain") != 2 ||
+		strings.Count(logs, "sql=SELECT ?") != 2 || strings.Count(logs, "sql.fingerprint=") != 2 ||
+		strings.Count(logs, "sql.fingerprint=15327938a06cc527dd4d9f99") != 2 {
+		t.Fatalf("Scan ignored per-connection parameterization: %s", logs)
 	}
 }
 
