@@ -4,6 +4,8 @@
 
 ## 计划中
 
+- 修复 components 示例中只投递的 `components-backlog` 队列缺少积压指标的问题。示例显式注册并注销统计回调，Worker 默认行为不变。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 
