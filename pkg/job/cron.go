@@ -6,10 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/robfig/cron/v3"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // cronScheduler 只由 Manager 持有，避免出现第二套调度生命周期。
@@ -67,9 +65,7 @@ func newCron(
 	errorHandler := options.ErrorHandler
 	if errorHandler == nil {
 		errorHandler = func(ctx context.Context, name string, err error) {
-			log.WithContext(ctx).With("event", "job.failed", "job", name, "error", jobFailure(err)).
-				With(observability.TaskErrorFields(err)...).
-				Error("job failed")
+			logJobFailure(ctx, log, name, err)
 		}
 	}
 	return &cron_{
@@ -198,23 +194,11 @@ type cronJob struct {
 	errorHandler func(context.Context, string, error)
 }
 
-type executionSpanKey struct{}
-
 // Run 执行一次周期任务，并把非正常取消错误交给统一错误处理器。
 func (j *cronJob) Run() {
-	// 每次触发独占一份关联信息。准入、锁和恢复中间件退出后才执行回调。
-	var sc trace.SpanContext
-	ctx := j.ctx
-	if j.tracing {
-		ctx = context.WithValue(ctx, executionSpanKey{}, &sc)
-	}
-	if err := j.job.Run(ctx); err != nil &&
-		!stoppedByContext(j.ctx, err) {
-		ctx = j.ctx
-		if sc.IsValid() {
-			ctx = trace.ContextWithSpanContext(ctx, sc)
-		}
-		j.errorHandler(ctx, j.name, err)
+	sc, err := runJob(j.ctx, j.job, j.tracing)
+	if err != nil && !stoppedByContext(j.ctx, err) {
+		j.errorHandler(withExecutionSpan(j.ctx, sc), j.name, err)
 	}
 }
 

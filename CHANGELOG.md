@@ -4,8 +4,9 @@
 
 ## 计划中
 
-- Cron 默认失败日志关联本次执行的 trace 和 span。Cron 与 Queue Worker 的失败日志支持本地诊断字段、首次捕获的代码栈和 panic 恢复栈。任务 span 仅记录受控错误分类。Queue 的领取、重试、归档、`LastError` 与回调契约保持不变。
-- **升级风险**　依赖 Cron `job.failed` 的 `error` 原文或 Job span 错误文本的查询需改用分类和结构化字段。Job 次数与耗时的 `status`、Queue 尝试次数与耗时的 `queue_result` 增加 `stopped`。告警应明确匹配 `failure` 或 `error`，排除协作停机。
+- Cron、Once 和 Daemon 的默认失败日志关联本次执行的 trace 和 span。Job 与 Queue Worker 的失败日志支持本地诊断字段、首次捕获的代码栈和 panic 恢复栈。任务 span 仅记录受控错误分类。Queue 的领取、重试、归档、`LastError` 与回调契约保持不变。
+- **升级风险**　Once 默认失败日志由一条 `job=once` 改为每个失败任务一条，`job` 使用注册名。Daemon 未取消就返回 nil 时记录 `error=unexpected_exit`。自定义回调和 `Start` 返回值不变。
+- **升级风险**　依赖 `job.failed` 的 `error` 原文或 Job span 错误文本的查询需改用分类和结构化字段。Job 次数与耗时的 `status`、Queue 尝试次数与耗时的 `queue_result` 增加 `stopped`。告警应明确匹配 `failure` 或 `error`，排除协作停机。
 
 - 新增 `errors.WithStack`，可在内部故障首次返回时记录本地栈。5xx 优先显示原因链中更靠近故障的位置。
 - 新增 `(*errors.Error).WithLogFields` 和 `LogFields`。默认 HTTP/gRPC 一元错误日志显示显式声明的本地字段。忽略常见凭据键及其复数、含独立 `auth` 词段的键。带有效字段的本地 4xx 即使无 cause 也会记录 WARN，升级时请关注告警量。protobuf 校验日志可显示首个字段、规则类别和校验错误数。响应协议保持不变。

@@ -54,6 +54,8 @@ func jobFailure(err error) string {
 	switch {
 	case errtree.Is(err, errJobPanicked):
 		return "panic"
+	case errtree.Is(err, errDaemonExited):
+		return "unexpected_exit"
 	case errtree.Is(err, errClusterLockLost):
 		return "lock_lost"
 	case errtree.Is(err, context.DeadlineExceeded):
@@ -160,6 +162,25 @@ func metricsMiddleware(provider jobMetrics) Middleware {
 			return next(ctx)
 		}
 	}
+}
+
+type executionSpanKey struct{}
+
+// runJob 每次执行独占一份关联信息，执行链退出后只保留 span 标识。
+func runJob(ctx context.Context, task Task, tracing bool) (trace.SpanContext, error) {
+	var sc trace.SpanContext
+	if tracing {
+		ctx = context.WithValue(ctx, executionSpanKey{}, &sc)
+	}
+	err := task.Run(ctx)
+	return sc, err
+}
+
+func withExecutionSpan(ctx context.Context, sc trace.SpanContext) context.Context {
+	if sc.IsValid() {
+		return trace.ContextWithSpanContext(ctx, sc)
+	}
+	return ctx
 }
 
 func tracingMiddleware(provider jobTracing) Middleware {
