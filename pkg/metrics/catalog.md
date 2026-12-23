@@ -7,6 +7,7 @@
 ## 如何读取
 
 - 每行一个指标族。标签列只列本族的维度。OpenTelemetry 导出还会带 `otel_scope_name`、`otel_scope_version`、`otel_scope_schema_url`。原生 Prometheus 采集器不自动附带这些标签。服务身份见 `target_info`。抓取端添加的 `job`、`instance`、`app`、`pod`、`cluster` 等需从实际样本确认。
+- 当前 OpenTelemetry SDK 默认每个指标最多保留 2000 个标签组合，其中一个名额留给溢出序列。超限的新组合会合并到 `otel_metric_overflow="true"`，原有业务标签会丢失。按业务维度筛选时会漏掉这部分数据，排查时可单独查询溢出序列并检查标签取值是否过多。
 - Counter 表示累计值，统计一段时间的变化时先对每条序列计算增量或速率，再聚合。Gauge 读取当前值，部分第三方库也用 Gauge 暴露累计统计。Histogram 导出 `_bucket`（附加 `le`）、`_sum`、`_count`，按桶计算分位数时保留 `le`。Summary 的 `quantile` 不能跨实例直接平均。分桶规则见[秒单位直方图](README.md#秒单位直方图)。
 - 本目录不包含业务自行注册的指标、示例业务指标、采集端的 `up`、外部探针、Pushgateway 自身指标，以及 Redis/MySQL 服务端或 Kafka 消费组 lag 等外部 exporter 数据。推送模式的短任务要按最近一次运行解读，见 [Metrics](README.md)。
 - 应用或 agent 可按二级标题读取分类，按表头读取指标名、类型、单位、标签和统计含义。构建查询前请对照实际服务的 `/metrics` 和抓取端标签。不要把连接池命中率当作业务缓存命中率，或把同一任务的尝试数和消息数相加。
@@ -25,6 +26,8 @@ rm "$sample"
 ```
 
 不传文件时校验当前平台默认 Provider 导出的指标。传入 Prometheus 文本后，另外核对已知指标族的类型和必需标签，允许附加常量标签，跳过 `target_info` 的动态资源标签。目录外的名称会单独列出，可能来自业务注册或新增埋点。若样本完全不含已知指标则校验失败。一次采样无法证明所有条件分支都执行过。
+
+`make test-metrics` 遇到同时带有非空 `otel_scope_name` 和 `otel_metric_overflow="true"` 的样本时，会提示指标名和溢出样本数。仅跳过这些样本的必需标签检查，仍校验指标类型和同一指标族的其他样本。
 
 在 Go 进程内可直接调用 `provider.PrometheusGatherer().Gather()`，按返回的 `MetricFamily` 读取 `GetName()`、`GetType()` 和各样本的 `GetLabel()`。请用应用自己的 Provider。采集会执行回调，避免在每次业务请求中调用。维护时同步检查各组件的注册代码和实际导出名，尤其注意 OpenTelemetry 的点号替换、单位和计数器后缀。
 
@@ -242,7 +245,10 @@ rm "$sample"
 
 ## 进程
 
-默认 Process collector 依赖操作系统、权限及 procfs。网络字节数在本次 Linux 采样中出现，在 macOS 采样中缺失。Linux 上同一网络命名空间内的进程可能观察到同一份网络流量。
+默认 Process collector 的可用指标取决于操作系统、权限及 procfs。Linux 上同一网络命名空间内的进程可能观察到同一份网络流量。以下差异适用于当前采集库版本。
+
+- Linux 实测有 `process_network_receive_bytes_total` 和 `process_network_transmit_bytes_total`，macOS 实测缺少这两项。
+- Windows 采集器不导出上述两项网络指标，也不导出 `process_virtual_memory_max_bytes`。
 
 | 指标族 | 类型 | 单位 | 标签 | 统计含义 |
 | --- | --- | --- | --- | --- |

@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -286,13 +285,12 @@ func TestMetricsCatalog(t *testing.T) {
 		if name == "target_info" {
 			return
 		}
-		for _, sample := range family.GetMetric() {
-			for _, key := range item.labels {
-				if !slices.ContainsFunc(sample.GetLabel(), func(p *dto.LabelPair) bool { return p.GetName() == key }) {
-					t.Errorf("%s: missing label %q", name, key)
-					return
-				}
-			}
+		overflows, missing := checkCatalogLabels(family.GetMetric(), item.labels)
+		if overflows > 0 {
+			t.Logf("%s: %d sample(s) with otel_metric_overflow=true, check label cardinality", name, overflows)
+		}
+		if missing != "" {
+			t.Errorf("%s: missing label %q", name, missing)
 		}
 	}
 	for _, f := range families {
@@ -322,6 +320,53 @@ func TestMetricsCatalog(t *testing.T) {
 			t.Fatal("no catalog metrics in sample")
 		}
 		t.Logf("matched %d of %d sampled families", matched, len(samples))
+	}
+}
+
+func checkCatalogLabels(samples []*dto.Metric, required []string) (overflows int, missing string) {
+	for _, sample := range samples {
+		labels := make(map[string]string, len(sample.GetLabel()))
+		for _, label := range sample.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		// OTel 把超限的属性组合并为一条序列，导出时仍有 scope 标签。
+		if labels["otel_metric_overflow"] == "true" && labels["otel_scope_name"] != "" {
+			overflows++
+			continue
+		}
+		for _, key := range required {
+			if _, ok := labels[key]; !ok && missing == "" {
+				missing = key
+			}
+		}
+	}
+	return overflows, missing
+}
+
+func TestCatalogOverflowLabels(t *testing.T) {
+	const overflow = `lookups{otel_scope_name="cache",otel_metric_overflow="true"} 2` + "\n"
+	for _, tc := range []struct {
+		name      string
+		text      string
+		overflows int
+		missing   string
+	}{
+		{"mixed", overflow + `lookups{cache_name="products",result="hit"} 1`, 1, ""},
+		{"missing after overflow", overflow + `lookups{cache_name="products"} 1`, 1, "result"},
+		{"false flag", `lookups{otel_scope_name="cache",otel_metric_overflow="false"} 1`, 0, "cache_name"},
+		{"no scope", `lookups{otel_metric_overflow="true"} 1`, 0, "cache_name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parser := expfmt.NewTextParser(model.UTF8Validation)
+			families, err := parser.TextToMetricFamilies(strings.NewReader(tc.text + "\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, missing := checkCatalogLabels(families["lookups"].GetMetric(), []string{"cache_name", "result"})
+			if n != tc.overflows || missing != tc.missing {
+				t.Fatalf("overflows = %d, missing = %q, want %d, %q", n, missing, tc.overflows, tc.missing)
+			}
+		})
 	}
 }
 
