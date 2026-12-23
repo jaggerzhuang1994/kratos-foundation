@@ -147,8 +147,8 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	switch {
 	case panicked:
 		diagnostic = "panic"
-	case interrupted && (cause == "timeout" || errtree.Is(original, context.DeadlineExceeded)):
-		// 处理器等待超时后才退出，期间可能又收到停机信号。
+	case interrupted && cause == "timeout":
+		// 停机时只认执行上下文已发生的超时，处理器另行返回的下游超时仍是业务故障。
 		diagnostic = "timeout"
 	case interrupted && original != nil && !errtree.Only(original, ctx.Err()):
 		diagnostic = "handler_error"

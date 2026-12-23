@@ -379,7 +379,7 @@ func TestExecutionRecordsErrorDetail(t *testing.T) {
 }
 
 func TestHandlerDiagnosticsStayLocal(t *testing.T) {
-	for _, scenario := range []string{"retry", "permanent", "panic", "shutdown-failure", "shutdown-panic"} {
+	for _, scenario := range []string{"retry", "permanent", "panic", "shutdown-failure", "shutdown-panic", "shutdown-dependency-timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			obs, spans := testObservability(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -391,6 +391,9 @@ func TestHandlerDiagnosticsStayLocal(t *testing.T) {
 			handler := func(ctx context.Context, _ *Task) error {
 				if stopping {
 					cancel()
+				}
+				if scenario == "shutdown-dependency-timeout" {
+					return fmt.Errorf("downstream: %w", context.DeadlineExceeded)
 				}
 				if panicked {
 					panic("private-marker")
