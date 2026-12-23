@@ -6,12 +6,20 @@ import (
 	"time"
 
 	log2 "github.com/go-kratos/kratos/v2/log"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/robfig/cron/v3"
 )
 
 // moduleLog 固定任务执行期间的日志模块，避免各中间件重复拼装字段。
 type moduleLog log.Logger
+
+// logJobFailure 仅记录当前任务的受控分类和显式诊断字段，避免展开错误或 panic 原文。
+func logJobFailure(ctx context.Context, logger moduleLog, name string, err error) {
+	logger.WithContext(ctx).With("event", "job.failed", "job", name, "error", jobFailure(err)).
+		With(observability.TaskErrorFields(err)...).
+		Error("job failed")
+}
 
 // nameValuer 延迟从每次执行上下文读取任务名，避免创建派生日志器时捕获旧值。
 var nameValuer = log2.Valuer(func(ctx context.Context) any {

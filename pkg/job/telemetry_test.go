@@ -44,7 +44,7 @@ func TestJobMetricsProviderInitializesKnownSeriesWithJobNameLabel(t *testing.T) 
 	}
 	metrics.initJob(context.Background(), "cleanup")
 
-	for _, status := range []string{"success", "failure"} {
+	for _, status := range []string{"success", "failure", "stopped"} {
 		sample := findJobMetricSample(t, observability.metricsProvider, jobRunsInstrumentName, map[string]string{
 			// 期望 job 为空串：带旧标签 job 的序列匹配不上，查找会失败。
 			metricLabelJobName: "cleanup", "job": "", metricLabelStatus: status,

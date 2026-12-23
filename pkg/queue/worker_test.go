@@ -601,7 +601,7 @@ func TestWorkerCancelsHandlerWhenRenewalLosesLease(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if logs := strings.Join(obs.Logger.(*testLog).events, "\n"); strings.Count(logs, "WARN eventqueue.lease.lost") != 2 {
+		if logs := strings.Join(obs.Logger.(*testLog).events, "\n"); strings.Count(logs, "WARN eventqueue.lease.lost") != 2 || strings.Contains(logs, "queue.task.handler_failed") {
 			t.Fatalf("lease lost logs: %s", logs)
 		}
 		assertAttemptException(t, exporter, "canceled")

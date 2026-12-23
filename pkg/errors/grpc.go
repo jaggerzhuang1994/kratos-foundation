@@ -2,6 +2,7 @@ package errors
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -62,23 +63,35 @@ func GRPCStatus(err error) *status.Status {
 
 // FromError 从普通错误、包装链或 gRPC 状态恢复本包错误。
 func FromError(err error) *Error {
+	if se, ok := err.(*Error); ok {
+		return se
+	}
 	if errtree.IsNil(err) {
 		return nil
 	}
 	state := errstatus.Resolve(err)
-	if se := localStatus(state.Local); se != nil {
+	se := localStatus(state.Local)
+	if se == nil {
+		switch {
+		case state.GRPC != nil:
+			se, _ = fromGRPCStatus(state.GRPC)
+		case state.HasTypedNil:
+			// 聚合错误的 Error 方法可能直接调用空指针子节点。
+			se = New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
+		default:
+			se = New(errors.UnknownCode, errors.UnknownReason, err.Error())
+		}
+	}
+	// 只在状态外采集了栈时保留包装链，普通 %w 不改写原有 cause。
+	frames, _ := findStack(err, true)
+	if frames == nil {
 		return se
 	}
-	gs := state.GRPC
-	if gs == nil {
-		// 聚合错误的 Error 方法可能直接调用空指针子节点。
-		if state.HasTypedNil {
-			return New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
-		}
-		return New(errors.UnknownCode, errors.UnknownReason, err.Error())
+	if state.HasTypedNil {
+		// 只展开帧，避免格式化可能包含空指针的聚合错误。
+		return se.WithMetadata(map[string]string{mdErrStackKey: fmt.Sprintf("%+v", frames)})
 	}
-	restored, _ := fromGRPCStatus(gs)
-	return restored
+	return se.WithCause(err)
 }
 
 // fromGRPCStatus 同时报告状态是否携带明确的业务错误信息。

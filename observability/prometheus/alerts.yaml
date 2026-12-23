@@ -98,6 +98,7 @@ groups:
           summary: "Queue 消费运行时出现故障"
           runbook: "observability/troubleshooting.md#组件告警"
       # 任务名标签为 job_name；v2.10.1 及以前只有 job（抓取后为 exported_job），label_replace 补齐后旧版本应用也带任务名。
+      # 协作停机单列为 stopped，仅 failure 触发告警。
       - alert: FoundationJobFailure
         expr: |
           sum by (env,cluster,namespace,app,job_name) (

@@ -42,6 +42,8 @@ type cron_ struct {
 	log moduleLog
 	// cron 底层周期调度器，由控制循环协调注册变更。
 	cron *cron.Cron
+	// tracing 启用时为每次触发单独关联执行 span。
+	tracing bool
 	// errorHandler 任务最终失败回调，可能被并发调用。
 	errorHandler func(context.Context, string, error)
 }
@@ -63,12 +65,11 @@ func newCron(
 	errorHandler := options.ErrorHandler
 	if errorHandler == nil {
 		errorHandler = func(ctx context.Context, name string, err error) {
-			log.WithContext(ctx).
-				With("event", "job.failed", "job", name, "error", err).
-				Error("job failed")
+			logJobFailure(ctx, log, name, err)
 		}
 	}
 	return &cron_{
+		tracing: options.TracingEnabled,
 		desired: make(map[string]*cronRegistration), wake: make(chan struct{}, 1), stopCh: make(chan struct{}), done: make(chan struct{}),
 		log:          log,
 		cron:         cron.New(opt...),
@@ -90,7 +91,7 @@ func (c *cron_) schedule(ctx context.Context, name string, job Task, schedule sc
 	ctx = log.WithKv(withJobName(ctx, name), "job", name)
 	c.mu.Lock()
 	if !c.stopped {
-		c.desired[name] = &cronRegistration{job: &cronJob{ctx: ctx, name: name, job: job, errorHandler: c.errorHandler}, schedule: schedule}
+		c.desired[name] = &cronRegistration{job: &cronJob{ctx: ctx, name: name, job: job, tracing: c.tracing, errorHandler: c.errorHandler}, schedule: schedule}
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -187,15 +188,17 @@ type cronJob struct {
 	name string
 	// job 包含中间件的可执行任务。
 	job Task
+	// tracing 关闭时保留原调度上下文。
+	tracing bool
 	// errorHandler 非正常取消错误的统一处理回调。
 	errorHandler func(context.Context, string, error)
 }
 
 // Run 执行一次周期任务，并把非正常取消错误交给统一错误处理器。
 func (j *cronJob) Run() {
-	if err := j.job.Run(j.ctx); err != nil &&
-		!stoppedByContext(j.ctx, err) {
-		j.errorHandler(j.ctx, j.name, err)
+	sc, err := runJob(j.ctx, j.job, j.tracing)
+	if err != nil && !stoppedByContext(j.ctx, err) {
+		j.errorHandler(withExecutionSpan(j.ctx, sc), j.name, err)
 	}
 }
 

@@ -293,6 +293,8 @@ tests:
     interval: 1m
     input_series:
       # 新版本只上报 job_name。
+      - series: 'job_runs_total{env="prod",cluster="c1",namespace="apps",app="orders",foundation="true",job_name="shutdown",status="stopped"}'
+        values: "0+1x10"
       - series: "job_runs_total{env=\"prod\",cluster=\"c1\",namespace=\"apps\",app=\"orders\",foundation=\"true\",job_name=\"cleanup\",status=\"failure\"}"
         values: "0+1x10"
       # v2.10.1 及以前只有 exported_job。

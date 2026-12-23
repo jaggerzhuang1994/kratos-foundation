@@ -646,7 +646,12 @@ flowchart TD
 
 需要区分入口取消和上游取消的网关路由，可以显式返回 `errors.NormalizeGateway` 的结果。可信 gRPC 路由可显式使用 `errors.ForwardGRPCStatus` 转发允许的原生详情。默认路由继续使用上述映射。见 [网关错误](../errors/README.md#网关错误)。
 
-服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地结构化 4xx 显式带 cause 时记录 WARN。生产环境及其他禁止诊断的环境只附加 `cause_type`（直接原因的 Go 类型），请求 debug 也不会打开原文。仅在 `env.ExposeDiagnostics()` 允许时记录 `error` 和 `error.detail`。网关翻译后的取消和已交付的远端拒绝沿用访问摘要。
+服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。可用时还会附加业务码、本地来源、公开元数据键名和[显式声明的本地字段](../errors/README.md#记录本地原因)。
+
+- 本地结构化 4xx 带 cause 或本地字段时记录 WARN。生产环境有 cause 时只记录其 Go 类型 `cause_type`，请求 debug 也不会打开原文。仅在 `env.ExposeDiagnostics()` 允许时记录该 cause 的 `error` 和 `error.detail`。其他普通拒绝、网关翻译后的取消和已交付的远端拒绝沿用访问摘要。
+- 手工校验可通过 `WithLogFields("field", "quantity", "rule", "non_negative")` 记录拒绝原因。重复指定同一键时只输出最后一个有效值。字段仅在本服务的故障日志出现，跨服务排查请按 trace ID 回到错误产生的服务。
+- protobuf 请求的 `ValidateAll` 校验失败时记录 `error.validation_count`。首条错误的字段名和规则可识别时附加 `error.field` 和 `error.rule`，省略索引、map 键和具体取值。此限制针对日志摘要，原有校验响应契约保持不变。
+- 5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地单条原因链优先定位到首次捕获的有效栈，遇到远端协议边界或多分支时停止。普通错误可用 `errors.WithStack` 在故障现场采集，详细日志可据此显示 `error.source`。panic 沿用单独的恢复日志。
 
 `server.logging.disable=true` 只关闭访问摘要，错误边界日志仍由日志级别配置控制。业务层可直接返回 `WithCause` 包装后的错误，由错误边界统一记录。cause 应只包含可写入内部日志的内容，避免附带请求原值或凭据。
 
@@ -687,7 +692,7 @@ flowchart TD
     G --> H[Normalize: 保留已知状态或安全兜底]
     H --> I{服务端故障?}
     I -- 是 --> J[ERROR server.request.failed: code reason error error.detail]
-    I -- 否 --> W{本地拒绝带 cause?}
+    I -- 否 --> W{本地拒绝带 cause 或日志字段?}
     W -- 是 --> X[WARN server.request.failed]
     W -- 否 --> K([返回安全协议错误或成功])
     X --> K

@@ -9,6 +9,12 @@ import (
 	"reflect"
 )
 
+// LocalStack 只携带框架在本进程采集的代码帧，不包含错误正文或远端元数据。
+type LocalStack struct {
+	Source string
+	Frames string
+}
+
 // IsNil 报告 err 是否为空，或是否持有带类型的空指针。
 func IsNil(err error) bool {
 	if err == nil {

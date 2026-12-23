@@ -7,8 +7,12 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
+	fe "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	foundationtracing "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Handler 是任务中间件包装的可执行函数。
@@ -44,7 +48,35 @@ type middlewareChain []Middleware
 
 // errJobPanicked 是观测层在下层未正常返回时记录的失败标记。
 // 这里只识别异常退出，不调用 recover；具体 panic 与堆栈由最外层统一转换。
-var errJobPanicked = errors.New("job execution panicked")
+var errJobPanicked = errors.New("job panic")
+
+func jobFailure(err error) string {
+	switch {
+	case errtree.Is(err, errJobPanicked):
+		return "panic"
+	case errtree.Is(err, errDaemonExited):
+		return "unexpected_exit"
+	case errtree.Is(err, errClusterLockLost):
+		return "lock_lost"
+	case errtree.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "execution_error"
+	}
+}
+
+func executionResult(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(context.Cause(ctx), errClusterLockLost):
+		return "failure"
+	case err == nil:
+		return "success"
+	case stoppedByContext(ctx, err):
+		return "stopped"
+	default:
+		return "failure"
+	}
+}
 
 // newMiddlewares 按 tracing、metrics、logging 的顺序构造观测链。
 // recovery 由 newManagedJob 固定在整个执行链最外层，不属于可选观测能力。
@@ -98,12 +130,7 @@ func loggingMiddleware(log moduleLog) Middleware {
 			// 逐次执行为高频观测，默认由指标统计，按需打开 Debug 排障。
 			logger.With("event", "job.execution.started").Debug("job execution started")
 			defer func() {
-				result := "failure"
-				if err == nil {
-					result = "success"
-				} else if stoppedByContext(ctx, err) {
-					result = "stopped"
-				}
+				result := executionResult(ctx, err)
 				// 失败详情仍只交给最终 ErrorHandler，结束事件保持稳定且不泄漏业务错误。
 				logger.With("event", "job.execution.finished", "result", result, "duration", time.Since(started)).Debug("job execution finished")
 			}()
@@ -117,7 +144,7 @@ func recoveryMiddleware() Middleware {
 		return func(ctx context.Context) (err error) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					err = fmt.Errorf("job panic: %v\n%s", recovered, debug.Stack())
+					err = fe.WithStack(fmt.Errorf("%w: %v\n%s", errJobPanicked, recovered, debug.Stack()))
 				}
 			}()
 			return next(ctx)
@@ -137,12 +164,34 @@ func metricsMiddleware(provider jobMetrics) Middleware {
 	}
 }
 
+type executionSpanKey struct{}
+
+// runJob 每次执行独占一份关联信息，执行链退出后只保留 span 标识。
+func runJob(ctx context.Context, task Task, tracing bool) (trace.SpanContext, error) {
+	var sc trace.SpanContext
+	if tracing {
+		ctx = context.WithValue(ctx, executionSpanKey{}, &sc)
+	}
+	err := task.Run(ctx)
+	return sc, err
+}
+
+func withExecutionSpan(ctx context.Context, sc trace.SpanContext) context.Context {
+	if sc.IsValid() {
+		return trace.ContextWithSpanContext(ctx, sc)
+	}
+	return ctx
+}
+
 func tracingMiddleware(provider jobTracing) Middleware {
 	return func(next Handler) Handler {
 		return func(ctx context.Context) (err error) {
 			err = errJobPanicked
 			ctx, span := provider.recordStart(ctx)
-			defer func() { provider.recordEnd(span, err) }()
+			if sc, ok := ctx.Value(executionSpanKey{}).(*trace.SpanContext); ok {
+				*sc = span.SpanContext()
+			}
+			defer func() { provider.recordEnd(ctx, span, err) }()
 			return next(ctx)
 		}
 	}
@@ -157,7 +206,7 @@ func guardErrorHandler(log moduleLog, handler func(context.Context, string, erro
 	return func(ctx context.Context, name string, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				log.WithContext(ctx).With("event", "job.error_handler.panicked", "job", name, "panic_type", fmt.Sprintf("%T", recovered), "panic", fmt.Sprint(recovered), "stack", string(debug.Stack())).
+				log.WithContext(ctx).With(observability.TaskErrorFields(fe.WithStack(errJobPanicked))...).With("event", "job.error_handler.panicked", "job", name, "panic_type", fmt.Sprintf("%T", recovered)).
 					Error("job error handler panicked")
 			}
 		}()

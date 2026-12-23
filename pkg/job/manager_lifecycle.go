@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // cronDrainAbortReserve 是排空中止后留给 Cron 任务响应取消、释放集群锁的预算上限。
 const cronDrainAbortReserve = time.Second
+
+var errDaemonExited = errors.New("daemon exited without cancellation")
 
 // Start 启动任务，父 Context 取消时开始统一收敛。
 func (m *Manager) Start(parent context.Context) error {
@@ -211,27 +215,40 @@ func (m *Manager) startOnceJobs(ctx context.Context) <-chan error {
 	}
 	var wait sync.WaitGroup
 	var mu sync.Mutex
-	var errs []error
+	type onceFailure struct {
+		name string
+		span trace.SpanContext
+		err  error
+	}
+	var failures []onceFailure
+	handler := m.options.ErrorHandler
 	for _, managed := range m.onceJobs {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
 			defer m.workers.Done()
 			jobCtx := withJobName(ctx, managed.name)
-			if err := managed.job.Run(jobCtx); err != nil {
-				if stoppedByContext(ctx, err) {
-					return
-				}
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("%s: %w", managed.name, err))
-				mu.Unlock()
+			sc, err := runJob(jobCtx, managed.job, handler == nil && m.options.TracingEnabled)
+			if err == nil || stoppedByContext(ctx, err) {
+				return
 			}
+			mu.Lock()
+			failures = append(failures, onceFailure{name: managed.name, span: sc, err: err})
+			mu.Unlock()
 		}()
 	}
 	go func() {
 		defer m.workers.Done()
 		wait.Wait()
-		err := errors.Join(errs...)
+		// 只有 Start 和自定义回调需要聚合错误。默认日志按任务提取诊断，避免混用不同错误链。
+		var err error
+		if m.exitWhenDone || handler != nil {
+			errs := make([]error, 0, len(failures))
+			for _, failure := range failures {
+				errs = append(errs, fmt.Errorf("%s: %w", failure.name, failure.err))
+			}
+			err = errors.Join(errs...)
+		}
 		if m.exitWhenDone {
 			select {
 			case done <- err:
@@ -241,8 +258,13 @@ func (m *Manager) startOnceJobs(ctx context.Context) <-chan error {
 				// Start 可能已及时返回取消；沿用汇总协程承接剩余真实错误，Stop 仍等待它结束。
 			}
 		}
-		if err != nil {
-			m.options.ErrorHandler(ctx, "once", err)
+		if handler != nil && err != nil {
+			handler(ctx, "once", err)
+			return
+		}
+		for _, failure := range failures {
+			jobCtx := withJobName(ctx, failure.name)
+			logJobFailure(withExecutionSpan(jobCtx, failure.span), m.log, failure.name, failure.err)
 		}
 	}()
 	return done
@@ -255,15 +277,20 @@ func (m *Manager) startDaemonJobs(ctx context.Context) <-chan error {
 		go func() {
 			defer m.workers.Done()
 			jobCtx := withJobName(ctx, managed.name)
-			err := managed.job.Run(jobCtx)
+			handler := m.options.ErrorHandler
+			sc, err := runJob(jobCtx, managed.job, handler == nil && m.options.TracingEnabled)
 			if stoppedByContext(ctx, err) {
 				return
 			}
 			if err == nil {
-				err = errors.New("daemon exited without cancellation")
+				err = errDaemonExited
 			}
 			err = fmt.Errorf("daemon job %q: %w", managed.name, err)
-			m.options.ErrorHandler(jobCtx, managed.name, err)
+			if handler != nil {
+				handler(jobCtx, managed.name, err)
+			} else {
+				logJobFailure(withExecutionSpan(jobCtx, sc), m.log, managed.name, err)
+			}
 			errorsCh <- err
 		}()
 	}

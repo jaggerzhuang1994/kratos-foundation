@@ -148,7 +148,7 @@ func TestMiddlewaresReportSuccessFailureCancellationAndPanic(t *testing.T) {
 		"canceled-failure": codes.Error,
 		"success":          codes.Ok,
 		"failure":          codes.Error,
-		"canceled":         codes.Error,
+		"canceled":         codes.Unset,
 		"panic":            codes.Error,
 		"middleware-panic": codes.Error,
 	}
@@ -160,7 +160,10 @@ func TestMiddlewaresReportSuccessFailureCancellationAndPanic(t *testing.T) {
 			if !ok || span.Status.Code != want {
 				t.Errorf("span %q status = %v, want %v", span.Name, span.Status.Code, want)
 			}
-			if (span.Name == "panic" || span.Name == "middleware-panic") && span.Status.Description != errJobPanicked.Error() {
+			if span.Name == "canceled" && len(span.Events) != 0 {
+				t.Errorf("shutdown reported an exception: %v", span.Events)
+			}
+			if (span.Name == "panic" || span.Name == "middleware-panic") && span.Status.Description != "panic" {
 				t.Errorf("panic span missing failure marker: %+v", span.Status)
 			}
 			if span.InstrumentationScope.Name != instrumentationNameJob {
@@ -174,7 +177,7 @@ func TestMiddlewaresReportSuccessFailureCancellationAndPanic(t *testing.T) {
 	}{
 		{job: "success", status: "success"},
 		{job: "failure", status: "failure"},
-		{job: "canceled", status: "failure"},
+		{job: "canceled", status: "stopped"},
 		{job: "canceled-failure", status: "failure"},
 		{job: "panic", status: "failure"},
 		{job: "middleware-panic", status: "failure"},
@@ -225,6 +228,28 @@ func TestMiddlewaresReportSuccessFailureCancellationAndPanic(t *testing.T) {
 		if !strings.Contains(logs, fragment) {
 			t.Errorf("job log lacks %q: %s", fragment, logs)
 		}
+	}
+}
+
+func TestExecutionFailureClassification(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(errClusterLockLost)
+	if executionResult(ctx, ctx.Err()) != "failure" || executionResult(ctx, nil) != "failure" {
+		t.Fatal("lost lease treated as successful stop")
+	}
+	if jobFailure(errClusterLockLost) != "lock_lost" || jobFailure(context.DeadlineExceeded) != "timeout" {
+		t.Fatal("lost lock or deadline misclassified")
+	}
+	obs := newRuntimeObservability(t)
+	middleware := tracingMiddleware(newJobTracingProvider(obs.tracingProvider, true))
+	task := newManagedJob("sync", TaskFunc(func(context.Context) error { panic("private-marker") }), []Middleware{middleware})
+	err := task.job.Run(withJobName(ctx, "sync"))
+	spans := obs.spans.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("execution spans = %d", len(spans))
+	}
+	if spans[0].Status.Description != "panic" || jobFailure(err) != "panic" {
+		t.Fatalf("lost lock hid panic: span=%v log=%s", spans[0].Status, jobFailure(err))
 	}
 }
 
@@ -280,7 +305,7 @@ func TestTelemetryIgnoresUnnamedJobsAndDisabledTracingProvider(t *testing.T) {
 		provider: tracesdk.NewTracerProvider(tracesdk.WithSampler(tracesdk.NeverSample())),
 		disabled: true,
 	}, true)
-	_, span := disabledTracing.recordStart(withJobName(context.Background(), "disabled"))
+	ctx, span := disabledTracing.recordStart(withJobName(context.Background(), "disabled"))
 	if span.IsRecording() {
 		t.Fatal("disabled tracing provider returned a recording span")
 	}
@@ -295,7 +320,7 @@ func TestTelemetryIgnoresUnnamedJobsAndDisabledTracingProvider(t *testing.T) {
 	if off.SpanContext().IsValid() {
 		t.Fatal("job with tracing disabled must not start a span")
 	}
-	disabledTracing.recordEnd(span, errors.New("ignored"))
+	disabledTracing.recordEnd(ctx, span, errors.New("ignored"))
 	if spans := observability.spans.GetSpans(); len(spans) != 0 {
 		t.Fatalf("disabled tracing exported %d spans", len(spans))
 	}

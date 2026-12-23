@@ -26,6 +26,8 @@ type Error struct {
 	errors.Status
 	// cause 保留原始错误链，由 Unwrap 返回。
 	cause error
+	// logFields 是只读的本地诊断快照，不属于 Status 或任何传输元数据。
+	logFields []any
 	// httpData 保存 HTTP 响应附加数据；链式错误副本内部共享，存取时对可 JSON 编码值复制。
 	// 无法编码的值保留原引用，由响应编码器报错。
 	httpData any
@@ -156,6 +158,7 @@ func clone(err *Error) *Error {
 	maps.Copy(metadata, err.Metadata)
 	return &Error{
 		cause:              err.cause,
+		logFields:          err.logFields,
 		httpData:           err.httpData,
 		gatewayStatus:      err.gatewayStatus,
 		cancellationSource: err.cancellationSource,

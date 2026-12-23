@@ -64,7 +64,7 @@ FoundationDownstreamHighErrorRate / FoundationDownstreamHighLatency 指向某个
 
 ## FoundationPanicRecovered
 
-按 event 与告警时间窗口查 ERROR 日志。`queue.task.panic.recovered` 仅记录 `error=panic`，日志和追踪均不含 panic 值及栈。用 `task.id` 查询任务。如果 Store 支持错误持久化并且写回成功，`LastError` 保留最近一次失败原文，最多 4096 字节，后续失败可能覆盖。未持久化时无法从执行日志还原。最终失败成功归档后，已配置的 `OnFailed` 回调也能读取本次原文。
+按 event 与告警时间窗口查 ERROR 日志。`queue.task.panic.recovered` 记录 `error=panic`、`error.source` 和单行代码栈 `stack`。日志不包含 panic 值，追踪只记录受控分类。用 `task.id` 查询任务。如果 Store 支持错误持久化并且写回成功，`LastError` 保留最近一次失败原文，最多 4096 字节，后续失败可能覆盖。未持久化时无法从执行日志还原原文。最终失败成功归档后，已配置的 `OnFailed` 回调也能读取本次原文。
 
 其他常见 `event` 为 `server.request.panic.recovered`（HTTP/gRPC 请求）、`server.websocket.panic.recovered`、`app.runtime.panicked`（Runtime，应用随之统一停机）或 `config.observer.panicked`（配置订阅回调）。按各事件提供的字段排查，请求 panic 的 ERROR 日志包含 `panic_type` 和 `stack`。请求级 panic 已被转为错误返回，但说明代码存在空指针、越界等缺陷，应修复而非忽略。告警在事件后 5m 自动解除。
 

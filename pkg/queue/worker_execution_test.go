@@ -15,6 +15,7 @@ import (
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
+	fe "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -144,11 +145,54 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if !strings.Contains(logs, "resultstopped") || !strings.Contains(logs, "duration") {
 			t.Fatalf("canceled lifecycle log: %s", logs)
 		}
-		assertAttemptException(t, exporter, "stopped")
+		for _, span := range exporter.GetSpans() {
+			for _, event := range span.Events {
+				if event.Name == "exception" {
+					t.Fatalf("shutdown reported an exception: %v", event)
+				}
+			}
+		}
 		if err = worker.execute(context.Background(), &Reservation{}, time.Now()); err == nil {
 			t.Fatal("accepted invalid reservation")
 		}
 	})
+}
+
+func TestExecutionDeadlineBeforeShutdown(t *testing.T) {
+	for _, returnDeadline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("returnDeadline=%t", returnDeadline), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				obs, spans := testObservability(t)
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				var releasedAt time.Time
+				store := &recorderStub{storeStub: &storeStub{release: func(_ context.Context, _ *Reservation, at time.Time) error {
+					releasedAt = at
+					return nil
+				}}}
+				handler := func(ctx context.Context, _ *Task) error {
+					<-ctx.Done()
+					stop()
+					if returnDeadline {
+						return ctx.Err()
+					}
+					return nil
+				}
+				w, err := newWorker[*Task](workerConfig{Name: "worker", Queue: "mail", Timeout: time.Second}, store, map[string]taskHandler{"v1": handler}, obs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := &Reservation{Task: &Task{ID: "id", MessageVersion: "v1"}, Token: "t", Attempts: 1}
+				if err := w.execute(ctx, r, time.Now()); err != nil || !releasedAt.Equal(time.Now()) || len(store.released)+len(store.failed) != 0 {
+					t.Fatalf("shutdown did not release immediately: %v, %v", err, releasedAt)
+				}
+				assertAttemptException(t, spans, "timeout")
+				if logs := strings.Join(obs.Logger.(*testLog).events, "\n"); !strings.Contains(logs, "resulttimeout") {
+					t.Fatal(logs)
+				}
+			})
+		})
+	}
 }
 
 func TestExecutionStorageFailureAndBackoff(t *testing.T) {
@@ -160,7 +204,9 @@ func TestExecutionStorageFailureAndBackoff(t *testing.T) {
 		}
 		return failure
 	}}
-	w, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail"}, store, map[string]taskHandler{"x": func(context.Context, *Task) error { return errors.New("retry") }}, obs)
+	w, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail"}, store, map[string]taskHandler{"x": func(context.Context, *Task) error {
+		return fe.New(500, "WRITE_FAILED", "private-marker").WithLogFields("stage", "persist")
+	}}, obs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +216,9 @@ func TestExecutionStorageFailureAndBackoff(t *testing.T) {
 	logs := strings.Join(obs.Logger.(*testLog).events, "\n")
 	if !strings.Contains(logs, "resultstorage_error") || !strings.Contains(logs, "duration") {
 		t.Fatalf("storage failure lifecycle log: %s", logs)
+	}
+	if !strings.Contains(logs, "queue.task.handler_failed") || !strings.Contains(logs, "error.stagepersist") || strings.Contains(logs, "queue.task.retry_scheduled") || strings.Contains(logs, "private-marker") {
+		t.Fatal(logs)
 	}
 }
 
@@ -329,6 +378,77 @@ func TestExecutionRecordsErrorDetail(t *testing.T) {
 	}
 }
 
+func TestHandlerDiagnosticsStayLocal(t *testing.T) {
+	for _, scenario := range []string{"retry", "permanent", "panic", "shutdown-failure", "shutdown-panic", "shutdown-dependency-timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			obs, spans := testObservability(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopping := strings.HasPrefix(scenario, "shutdown")
+			panicked := strings.HasSuffix(scenario, "panic")
+			released := false
+			store := &recorderStub{storeStub: &storeStub{release: func(context.Context, *Reservation, time.Time) error { released = true; return nil }}}
+			handler := func(ctx context.Context, _ *Task) error {
+				if stopping {
+					cancel()
+				}
+				if scenario == "shutdown-dependency-timeout" {
+					return fmt.Errorf("downstream: %w", context.DeadlineExceeded)
+				}
+				if panicked {
+					panic("private-marker")
+				}
+				err := fe.New(500, "WRITE_FAILED", "unavailable").WithCause(fe.WithStack(errors.New("private-marker"))).WithLogFields("stage", "callback-stage", "auth", "private-marker")
+				if stopping {
+					return errors.Join(ctx.Err(), err)
+				}
+				if scenario == "permanent" {
+					return Permanent(err)
+				}
+				return err
+			}
+			w, err := newWorker[*Task](workerConfig{Name: "worker", Queue: "callbacks"}, store, map[string]taskHandler{"v1": handler}, obs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Reservation{Task: &Task{ID: "id", MessageVersion: "v1"}, Token: "t", Attempts: 1}
+			if err = w.execute(ctx, r, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			logs := strings.Join(obs.Logger.(*testLog).events, "\n")
+			trace := fmt.Sprint(spans.GetSpans())
+			if strings.Contains(logs+trace, "private-marker") || strings.Contains(trace, "callback-stage") || strings.Contains(trace, "error.stage") {
+				t.Fatal(logs, trace)
+			}
+			if panicked {
+				if strings.Count(logs, "queue.task.panic.recovered") != 1 || strings.Count(logs, "stackgithub.com/") != 1 || !strings.Contains(logs, "TestHandlerDiagnosticsStayLocal.func") {
+					t.Fatal(logs)
+				}
+				assertAttemptException(t, spans, "panic")
+			} else if !stopping {
+				for _, want := range []string{"error.stagecallback-stage", "error.sourceworker_execution_test.go:", "WRITE_FAILED", "TestHandlerDiagnosticsStayLocal.func"} {
+					if !strings.Contains(logs, want) {
+						t.Fatal(want, logs)
+					}
+				}
+			}
+			records := append(store.failed, store.released...)
+			if stopping {
+				if !released || len(records) != 0 || strings.Contains(logs, "resultstopped") {
+					t.Fatal(logs, records)
+				}
+				if !panicked {
+					assertAttemptException(t, spans, "handler_error")
+				}
+				return
+			}
+			if len(records) != 1 || strings.Contains(records[0].Message, "callback-stage") || strings.Contains(records[0].Message, "private-marker") != panicked {
+				t.Fatal(records)
+			}
+		})
+	}
+}
+
 func TestExecutionTimeoutKeepsHandlerError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		obs, _ := testObservability(t)
@@ -352,6 +472,46 @@ func TestExecutionTimeoutKeepsHandlerError(t *testing.T) {
 			t.Fatalf("timeout cause missing: %s", logs)
 		}
 	})
+}
+
+func TestExecutionTimeoutPreservesLastErrorAndCallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result error
+		want   string
+	}{
+		{"nil", nil, "context deadline exceeded"},
+		{"wrapped timeout", fmt.Errorf("publish: %w", context.DeadlineExceeded), "publish: context deadline exceeded"},
+		{"unrelated failure", errors.New("private-marker"), "context deadline exceeded: private-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				obs, spans := testObservability(t)
+				store := &recorderStub{storeStub: &storeStub{}}
+				var event FailureEvent
+				worker, err := buildTestWorker(Definition[string]{Queue: "callback", Version: 1}, store,
+					func(ctx context.Context, _ string) error {
+						<-ctx.Done()
+						return tc.result
+					}, WorkerConfig{Timeout: time.Second, Retry: &RetryPolicy{MaxAttempts: 1},
+						OnFailed: func(_ context.Context, e FailureEvent) error { event = e; return nil }}, obs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task := &Task{ID: "one", MessageVersion: "string.v1", Payload: []byte(`"callback"`)}
+				if err := worker.execute(t.Context(), &Reservation{Task: task, Token: "t", Attempts: 1}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if len(store.failed) != 1 || store.failed[0].Message != tc.want || event.LastError != tc.want || event.Cause != "timeout" {
+					t.Fatalf("archive=%v callback=%+v", store.failed, event)
+				}
+				assertAttemptException(t, spans, "timeout")
+				if strings.Contains(fmt.Sprint(obs.Logger.(*testLog).events, spans.GetSpans()), "private-marker") {
+					t.Fatal("LastError leaked into diagnostics")
+				}
+			})
+		})
+	}
 }
 
 func TestErrorMessageTruncatesOnRuneBoundary(t *testing.T) {

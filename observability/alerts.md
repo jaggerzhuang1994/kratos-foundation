@@ -17,7 +17,7 @@
 | FoundationLatencySLOBurnRateWarning | 同上，慢速消耗 | 15m | 延迟预算 30 天内耗尽 |
 | FoundationDownstreamHighErrorRate | 单个下游（`downstream`）逻辑调用（重试后）5xx >5%，5m 调用至少 100；未开启重试时即每次请求 | 5m | 该下游服务、熔断与重试配置 |
 | FoundationDownstreamHighLatency | 单个下游逻辑调用（含重试与退避）P99 >1s，5m 调用至少 100 | 10m | 下游慢接口、连接池与网络 |
-| FoundationPanicRecovered | 5m 内有 panic 被恢复（`log_events_total` 的 `*.panicked` / `*.panic.recovered`） | 立即 | 按 event 与 trace 查 ERROR 日志。队列仅记录 `error=panic`，按 `task.id` 查可用的 `LastError`，见[排障说明](troubleshooting.md#foundationpanicrecovered) |
+| FoundationPanicRecovered | 5m 内有 panic 被恢复（`log_events_total` 的 `*.panicked` / `*.panic.recovered`） | 立即 | 按 event 与 trace 查 ERROR 日志。队列可查 `error.source`、`stack`，再按 `task.id` 查可用的 `LastError`，见[排障说明](troubleshooting.md#foundationpanicrecovered) |
 | FoundationConfigRejected | 15m 内有配置或策略热更新被拒绝（`*.rejected`，不含 Kafka 发布与 WebSocket 消息拒绝） | 立即 | 应用仍在用旧配置，修正配置后重新下发 |
 | FoundationNodeCPUHigh | 应用所在机器 CPU >90% | 15m | 机器进程分布、竞争 |
 | FoundationNodeMemoryHigh | 应用所在机器内存使用 >90% | 10m | 可用内存、OOM、进程 RSS |
