@@ -93,6 +93,18 @@ def verify_reload():
     wait_pool(8)
     return {'pool_max_applied':9,'pool_max_restored':8}
 
+def verify_queue_stats(samples):
+    queues = {'components-backlog', 'components-tasks', 'components-email', 'components-report'}
+    state = {}
+    for name in ['queue_stats_collection_success', 'queue_stats_oldest_ready_known']:
+        rows = [s for s in samples if s['metric'].get('__name__') == name]
+        destinations = [s['metric'].get('queue_destination') for s in rows]
+        values = [float(s['value'][1]) for s in rows]
+        if len(rows) != len(queues) or set(destinations) != queues or any(v != 1 for v in values):
+            raise RuntimeError(f'unexpected {name}: {list(zip(destinations, values))}')
+        state[name] = values
+    return state
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rounds', type=int, default=5)
@@ -145,11 +157,11 @@ def main():
         if not values or any(not math.isfinite(v) or v < 0 for v in values):
             raise RuntimeError('missing or invalid runtime metric: '+name)
         state[name] = values
-    for name in ['probe_success','queue_stats_collection_success','queue_stats_oldest_ready_known']:
-        values = [float(s['value'][1]) for s in after if s['metric'].get('__name__') == name]
-        if len(values) != (2 if name == 'probe_success' else 4) or any(v != 1 for v in values):
-            raise RuntimeError('unexpected health/stat state: '+name+' '+str(values))
-        state[name] = values
+    state.update(verify_queue_stats(after))
+    probes = [float(s['value'][1]) for s in after if s['metric'].get('__name__') == 'probe_success']
+    if len(probes) != 2 or any(v != 1 for v in probes):
+        raise RuntimeError('unexpected probe_success: '+str(probes))
+    state['probe_success'] = probes
     lag = query('kafka_consumergroup_lag{kafka_cluster="components-kafka",consumergroup="components-demo",topic="components-events"}')
     if len(lag)!=1 or float(lag[0]['value'][1])!=0:
         raise RuntimeError('consumer should have committed all three scenarios: '+str(lag))

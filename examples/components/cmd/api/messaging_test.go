@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testconfig"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/kafka"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/queue"
 	foundationredis "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/redis"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
@@ -112,7 +114,10 @@ func (s *messagingStore) Enqueue(_ context.Context, task *queue.Task) error {
 	return nil
 }
 
-type messagingLogger struct{ log.Logger }
+type messagingLogger struct {
+	log.Logger
+	warn func(...any)
+}
 
 func (l messagingLogger) WithModule(string) log.Logger { return l }
 
@@ -120,10 +125,21 @@ func (l messagingLogger) WithContext(context.Context) log.Logger { return l }
 func (messagingLogger) Debugw(...any)                            {}
 func (messagingLogger) Infow(...any)                             {}
 func (messagingLogger) Errorw(...any)                            {}
+func (l messagingLogger) Warnw(kv ...any) {
+	if l.warn != nil {
+		l.warn(kv...)
+	}
+}
 
-type messagingMetrics struct{ metrics.Provider }
+type messagingMetrics struct {
+	metrics.Provider
+	meter metric.Meter
+}
 
-func (messagingMetrics) Meter(name string, opts ...metric.MeterOption) metric.Meter {
+func (p messagingMetrics) Meter(name string, opts ...metric.MeterOption) metric.Meter {
+	if p.meter != nil {
+		return p.meter
+	}
 	return metricnoop.NewMeterProvider().Meter(name, opts...)
 }
 
@@ -220,9 +236,87 @@ func TestMessagingRun(t *testing.T) {
 	}
 }
 
-type messagingRedisManager struct{ foundationredis.Manager }
+type messagingRedisManager struct {
+	foundationredis.Manager
+	client *redis.Client
+}
 
-func (messagingRedisManager) Connection(string) (*redis.Client, error) { return nil, errDemoFailure }
+func (m messagingRedisManager) Connection(string) (*redis.Client, error) {
+	if m.client == nil {
+		return nil, errDemoFailure
+	}
+	return m.client, nil
+}
+
+// 不启动 Worker 或连接外部服务，只检查示例组装时回调的生命周期。
+type statsMeter struct {
+	metricnoop.Meter
+	metricnoop.Registration
+	active int
+	err    error
+}
+
+func (m *statsMeter) RegisterCallback(metric.Callback, ...metric.Observable) (metric.Registration, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	m.active++
+	return m, nil
+}
+
+func (m *statsMeter) Unregister() error {
+	m.active--
+	return m.err
+}
+
+func TestMessagingBacklogStatsLifecycle(t *testing.T) {
+	var warnings int
+	logger := messagingLogger{warn: func(kv ...any) {
+		for i := 0; i+1 < len(kv); i += 2 {
+			if kv[i] == "event" && kv[i+1] == "queue.stats.unregister_failed" {
+				warnings++
+			}
+		}
+	}}
+	factory, err := kafka.NewClientFactory(logger, testconfig.New(t, "kafka", &config_pb.Kafka{
+		Connections: map[string]*config_pb.KafkaConnection{"main": {Brokers: []string{"127.0.0.1:1"}}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meter := &statsMeter{}
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", ContextTimeoutEnabled: true})
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	manager := messagingRedisManager{client: client}
+	provider := messagingMetrics{meter: meter}
+	_, cleanup, err := newMessaging(manager, factory, provider, messagingTracing{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meter.active != 1 {
+		t.Errorf("active callbacks without workers = %d, want 1", meter.active)
+	}
+	cleanup()
+	if meter.active != 0 || warnings != 0 {
+		t.Errorf("after cleanup: active=%d warnings=%d", meter.active, warnings)
+	}
+	_, cleanup, err = newMessaging(manager, factory, provider, messagingTracing{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meter.err = errDemoFailure
+	cleanup()
+	if meter.active != 0 || warnings != 1 {
+		t.Errorf("after unregister failure: active=%d warnings=%d", meter.active, warnings)
+	}
+	if m, _, err := newMessaging(manager, factory, provider, messagingTracing{}, logger); m != nil || !errors.Is(err, errDemoFailure) {
+		t.Fatalf("registration failure: %v, %v", m, err)
+	}
+}
 
 func TestNewMessagingConnectionFailure(t *testing.T) {
 	m, _, err := newMessaging(messagingRedisManager{}, nil, nil, nil, messagingLogger{})
