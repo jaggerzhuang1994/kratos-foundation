@@ -116,7 +116,7 @@ def main():
             with urlopen('http://127.0.0.1:19011/readyz', timeout=3) as r:
                 assert r.status == 200
             before = snapshot()
-            if total(before, 'up', {'foundation':'true'}) == 1:
+            if total(before, 'up') == 1:
                 break
         except (OSError, AssertionError):
             pass
@@ -158,11 +158,12 @@ def main():
             raise RuntimeError('missing or invalid runtime metric: '+name)
         state[name] = values
     state.update(verify_queue_stats(after))
-    probes = [float(s['value'][1]) for s in after if s['metric'].get('__name__') == 'probe_success']
-    if len(probes) != 2 or any(v != 1 for v in probes):
-        raise RuntimeError('unexpected probe_success: '+str(probes))
-    state['probe_success'] = probes
-    lag = query('kafka_consumergroup_lag{kafka_cluster="components-kafka",consumergroup="components-demo",topic="components-events"}')
+    for path in ('healthz', 'readyz'):
+        with urlopen('http://127.0.0.1:19011/'+path, timeout=3) as response:
+            if response.status != 200:
+                raise RuntimeError(f'{path} failed: {response.status}')
+            state[path] = response.status
+    lag = query('kafka_consumergroup_lag{consumergroup="components-demo",topic="components-events"}')
     if len(lag)!=1 or float(lag[0]['value'][1])!=0:
         raise RuntimeError('consumer should have committed all three scenarios: '+str(lag))
     state['kafka_lag'] = 0

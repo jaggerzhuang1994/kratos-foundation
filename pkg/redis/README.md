@@ -126,7 +126,7 @@ flowchart LR
 
 `redis.metrics.disable` 未开启时，创建 client 会安装 redisotel 指标，使用注入的 Provider。所有池和命令指标增加 `redis_connection`（配置连接名），保留 SDK 的 `pool_name`（地址）；同一地址的不同连接不会混合。新增标签会形成新序列，升级时历史序列没有此标签；查询全部兼容旧样本，按连接名筛选只覆盖升级后的数据。名称不要包含用户或请求 ID。
 
-当前 SDK 的调用耗时包括命令或 pipeline hook，pipeline 按批次而非命令数统计；`redis.Nil` 也记为 status=error。池 hits/misses 是连接复用，不是业务缓存命中率。详见 [组件指标与面板](../../observability/components.md)。
+当前 SDK 的调用耗时包括命令或 pipeline hook，pipeline 按批次而非命令数统计；`redis.Nil` 也记为 status=error。池 hits/misses 是连接复用，不是业务缓存命中率。详见 [Redis 指标目录](../metrics/catalog.md#redis)。
 
 ## 集成测试与边界用法
 

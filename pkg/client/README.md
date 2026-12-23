@@ -237,7 +237,7 @@ client:
 - 全部尝试共享调用方的截止时间（deadline 中间件或上游预算），剩余时间不足以等待下一次退避时直接返回最后一次错误。
 - 重试位于指标、日志与熔断之前：每次尝试都单独计入 `client_requests_*` 并经过熔断判断，熔断打开后停止重试。
 - `client.request.completed` 每次实际尝试记录一次，`attempt` 从 1 开始。最后一次额外记录 `attempts`（实际尝试总数）与 `result=success|failure`（整次调用的返回结果）。单次调用的 `attempt` 和 `attempts` 都为 1。有退避时，确认继续尝试或结束调用后写出该次日志，`duration` 仍是单次尝试的耗时。
-- 开启重试的客户端额外上报按逻辑调用统计的 `client_calls_code_total` / `client_calls_seconds`（标签同 `client_requests_*`）：一次调用无论重试几次只记一次最终结果与含退避的总耗时。前者反映下游健康，后者是调用方实际感受到的失败率；单下游告警按后者判断，重试兜住的失败不告警。
+- 开启重试的客户端额外上报按逻辑调用统计的 `client_calls_code_total` / `client_calls_seconds`（标签同 `client_requests_*`）：一次调用无论重试几次只记一次最终结果与含退避的总耗时。按 `client_requests_*` 观察下游每次尝试，按 `client_calls_*` 计算重试后的最终失败率。
 
 ## gRPC 连接保活
 
@@ -302,13 +302,13 @@ flowchart TD
     K --> L([返回结果])
 ```
 
-共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
+指标名称、标签与采集前提见[指标目录](../metrics/catalog.md#客户端)。
 
 ## 不经过 Factory 的调用计入指标
 
 业务自行创建的 `http.Client`、go-ethereum `rpc` 客户端或原生 `grpc.ClientConn` 不经过 Factory 的中间件链，默认没有 `client_requests_*`。
 `InstrumentHTTP` / `InstrumentGRPC` 让这些调用写入同一组指标（同名计数器与直方图、相同的 `kind`、`operation`、`code`、`reason` 标签），
-现有面板与「下游调用」告警无需修改即可覆盖：
+可按下游名称汇总这些请求。
 
 ```go
 // 第三方 REST 接口：默认 operation 是脱敏后的路径，如 GET /api/v3/orders/123 记为 /exchange/api/v3/orders/{id}
@@ -346,7 +346,7 @@ if err != nil {
 conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds), grpc.WithChainUnaryInterceptor(interceptor))
 ```
 
-- `operation` 固定为 `/<Name>/<操作>`：告警按第一段归为一个下游（`downstream`），所以 `Name` 必填、不能含 `/`。
+- `operation` 固定为 `/<Name>/<操作>`：可按第一段区分下游， `Name` 必填、不能含 `/`。
 - HTTP 的操作默认是 URL 路径（不含查询串），逐段脱敏：纯数字、UUID、`0x` 开头的十六进制段记为 `{id}`；长度至少 16 且含数字、或长度至少 32 的段（API Key、链上地址等）以及非法 UTF-8 的段记为 `{token}`；
   其余含 4 个及以上数字的段（订单号、日期）记为 `{id}`。全字母的方法名（`getBlockByNumber`）与 `v1`、`eth2` 这类只含一两个数字的段不受影响。路径为空或 `/`（JSON-RPC 常见）时回退为请求方法。脱敏只覆盖上述形态，不保证识别所有敏感段：路径里放了较短密钥的下游应提供 `Operation`。
 - `Operation` 返回的值优先于路径、原样使用（不再脱敏，非法 UTF-8 字节替换为 `?`），必须是固定的低基数值；它会被并发调用，不能修改请求。路径由外部决定的下游（商户回调等）必须提供，否则序列数随商户数增长。
@@ -355,7 +355,7 @@ conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds), grpc.W
   耗时截止到收到响应头，不含调用方读取响应体的时间，大响应体下载的耗时会偏低。
   gRPC 状态经同一套归一化换算为 HTTP 状态码，与 Factory 客户端一致（例如 NotFound 为 404，没有结构化详情的 Unavailable 为 500）。
 - 只记录指标：不改变请求、响应和错误，不重试、不加超时、不做链路追踪与访问日志；这些仍由调用方负责。每次 HTTP `RoundTrip` 记一次，`http.Client` 跟随重定向时每一跳各记一次。
-- 只写 `client_requests_*`（每次实际请求），不写 `client_calls_*`：调用方自己重试时，告警退回按 `client_requests_*` 统计。
+- 只写 `client_requests_*`（每次实际请求），不写 `client_calls_*`：调用方自行重试时可按 `client_requests_*` 统计各次尝试。
 - `InstrumentHTTP` 的 `next` 为 nil 时使用 `http.DefaultTransport`；返回的 RoundTripper 可并发使用，`next` 的连接池仍由调用方所有，
   `http.Client.CloseIdleConnections()` 会转发给 `next`。`InstrumentGRPC` 只覆盖 Unary 调用，流式调用不记录。
 - 同一个 Provider 上可多次调用，共用同一组指标。

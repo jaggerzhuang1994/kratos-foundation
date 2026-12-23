@@ -15,7 +15,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/tracing"
 )
 
-func TestHTTPExportsDashboardMetrics(t *testing.T) {
+func TestHTTPExportsMetrics(t *testing.T) {
 	t.Setenv("LOG_FILE_ENABLE", "false")
 	logger, closeLog, err := log.NewLogger()
 	if err != nil {
@@ -81,7 +81,7 @@ func TestHTTPExportsDashboardMetrics(t *testing.T) {
 	}
 	for _, name := range []string{"server_requests_code_total", "server_requests_seconds", "business_greetings_total", "go_goroutines", "process_resident_memory_bytes"} {
 		if !found[name] {
-			t.Errorf("missing dashboard metric %s", name)
+			t.Errorf("missing exported metric %s", name)
 		}
 	}
 }

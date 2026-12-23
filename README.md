@@ -21,7 +21,7 @@
 | 错误 | [`errors`](pkg/errors/README.md) | 带业务码的结构化错误、HTTP/gRPC 恢复、v1 兼容、显式网关翻译与受控 gRPC 状态转发 |
 | 数据 | [`database`](pkg/database/README.md)、[`redis`](pkg/redis/README.md)、[`cache`](pkg/cache/README.md)、[`oss`](pkg/oss/README.md)、[`lock`](pkg/lock/README.md) | GORM 具名连接与事务、连接池热更新、Redis 连接管理、旁路缓存（防击穿/雪崩/穿透）、对象存储、分布式锁 |
 | 消息与任务 | [`kafka`](pkg/kafka/README.md)、[`queue`](pkg/queue/README.md)、[`job`](pkg/job/README.md) | Kafka 生产消费与重试/死信、持久化任务队列（Redis / 数据库）、Cron 定时任务与并发策略 |
-| 可观测性 | [`metrics`](pkg/metrics/README.md)、[`tracing`](pkg/tracing/README.md)、[`observability`](observability/README.md) | OpenTelemetry 指标与链路、Prometheus 暴露、`app_ready` 就绪指标、Grafana 面板与告警规则 |
+| 可观测性 | [`metrics`](pkg/metrics/README.md)、[`tracing`](pkg/tracing/README.md)、[指标目录](pkg/metrics/catalog.md) | OpenTelemetry 指标与链路、Prometheus 暴露、`app_ready` 就绪指标、按组件分类的指标说明 |
 | 工具 | [`env`](pkg/env/README.md)、[`validation`](pkg/validation/README.md)、[`crypto`](pkg/crypto/README.md)、[`compress`](pkg/compress/readme.md)、[`totp`](pkg/totp/README.md)、[`utils`](pkg/utils/README.md)、[`gormscope`](pkg/gormscope/README.md) | 运行环境、输入校验、加解密、压缩、一次性验证码、集合工具、GORM 查询条件 |
 
 `contrib/` 提供可选的第三方实现（MySQL、SQLite、Consul、阿里云 OSS、Redis 锁、队列存储），按需空导入。完整包分类见 [pkg/README.md](pkg/README.md)。
@@ -191,7 +191,7 @@ return errors.New(http.StatusConflict, "ORDER_PAID", "order already paid").WithC
 - 健康检查：`/healthz` 表示进程存活，`/readyz` 表示应用已启动完成、依赖检查通过且未在停机；gRPC 健康检查空服务名对应就绪，`liveness` 对应存活。可通过 `server.http.health.addr` 独立管理端口。
 - 业务可通过 `spec.Management().Handle(...)` 向独立管理监听添加 HTTP 路由，例如只供网关读取的路由清单。见[管理 HTTP 路由](pkg/server/README.md#自定义管理-http-路由)。
 - 平滑停机：收到 SIGTERM 后先撤销就绪，等待 `server.stop_delay` 让流量摘除，再在 `app.stop_timeout` 预算内停止各运行时。Kubernetes 的 `terminationGracePeriodSeconds` 应大于 `stop_timeout`。
-- 监控：[observability](observability/README.md) 提供 Grafana 面板、Prometheus 告警与 recording rules 及接入说明。
+- [指标目录](pkg/metrics/catalog.md) 按组件列出 Prometheus 指标族、类型、单位、标签和采集前提。应用和 agent 可结合实际 `/metrics` 自行配置面板与告警。
 - TLS/mTLS 由网关或 Service Mesh 终止，框架监听默认明文，只能部署在受信任网络。
 
 ## 开发

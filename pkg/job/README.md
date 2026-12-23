@@ -218,7 +218,7 @@ flowchart TD
 任务和中间件通过 `job.JobNameFromContext(ctx)` 读取注册名；非任务 Context 返回空字符串。
 Cron 注册执行上下文时，还通过 `log.WithKv` 追加 `job=注册名`，保留父 Context 的日志字段与取消信号。Task、业务中间件及最终 ErrorHandler 使用 `logger.WithContext(ctx)` 时会自动携带该字段；父 Context 不会被修改，后续调度变更继续复用此任务上下文。
 
-共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
+指标名称、标签与采集前提见[指标目录](../metrics/catalog.md#任务)。
 
 ## 集群单例
 

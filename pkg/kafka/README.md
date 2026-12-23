@@ -347,7 +347,7 @@ flowchart TD
     L --> M([结束])
 ```
 
-共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
+指标名称、标签与采集前提见[指标目录](../metrics/catalog.md#kafka)。
 
 ## 集成测试与边界用法
 

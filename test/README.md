@@ -7,9 +7,9 @@
 | 各包 `_test.go` | 单元测试、`TestIntegration*` 自包含集成用例 | `make test`、`make race`、`make verify`、`make test-components` | Go、CGO（SQLite） |
 | `pkg/bootstrap/testdata` | 真实 Wire 组装与 HTTP/SQLite 业务闭环 | `make test-business` | Go |
 | [external/](external/README.md) | 隔离 Docker 中的 MySQL、Redis、Kafka、Consul 真实服务测试、基准与剖析 | `make test-external`、`make test-components-external` | Docker Compose v2 |
-| [observability/](observability) | 告警规则单测、Grafana 面板 PromQL 校验、本地 Prometheus/Grafana 演示环境 | `make test-observability`、`make observability-up` | Docker |
-| [demo/](demo/README.md) | 本地 kind 集群中多角色应用 + MySQL/Redis/Kafka + kube-prometheus-stack，验证面板与告警的真实效果 | `test/demo/run.sh up` | Docker、约 6–8GB 内存 |
-| [components/](components/README.md) | 在监控演示上运行 components 示例并核对真实指标增量 | `make components-up`、`make components-exercise` | Docker、Python 3 |
+| [指标目录](../pkg/metrics/catalog.md) | 核对 Provider 的导出指标 | `make test-metrics` | Go |
+| [demo/](demo/README.md) | 本地 kind 集群中多角色应用 + MySQL/Redis/Kafka，通过管理端点查看各应用指标 | `test/demo/run.sh up` | Docker、约 6–8GB 内存 |
+| [components/](components/README.md) | 独立运行 components 示例并核对真实指标增量 | `make components-up`、`make components-exercise` | Docker、Python 3 |
 
 ```mermaid
 flowchart LR
@@ -19,9 +19,9 @@ flowchart LR
     C -- 否 --> E{涉及 Kafka/Redis/MySQL/Consul 行为?}
     D --> E
     E -- 是 --> F[make test-external]
-    E -- 否 --> G{涉及指标、面板或规则?}
+    E -- 否 --> G{涉及指标?}
     F --> G
-    G -- 是 --> H[make test-observability]
+    G -- 是 --> H[make test-metrics]
     G -- 否 --> I([交付])
     H --> I
 ```

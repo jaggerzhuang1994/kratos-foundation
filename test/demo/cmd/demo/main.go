@@ -1,8 +1,8 @@
 //go:build demo
 
-// Command demo 是本地 Kubernetes 监控演示用的多角色应用：同一镜像按 DEMO_ROLE 扮演
+// Command demo 是本地 Kubernetes 演示用的多角色应用：同一镜像按 DEMO_ROLE 扮演
 // 订单 API、库存 API、网关、定时任务、队列/Kafka 消费者、常驻进程、压测与一次性报表，
-// 用框架的真实组件产生指标，供 observability/ 下的面板与告警验证。
+// 各角色通过 /metrics 暴露实际运行指标。
 package main
 
 import (

@@ -59,7 +59,7 @@ _ = products.Delete(ctx, id)
 
 ## 指标
 
-`Config.Metrics` 复用 [`metrics.CacheMetrics`](../metrics/README.md)：命中、未命中、访问错误按 `business_cache_lookups_total{cache_name,result}` 统计；实际回源只由执行回源的一方记录一次 `business_cache_loads_total` 与 `business_cache_load_duration_seconds`，合并等待的调用方不重复计数，`ErrNotFound` 记为成功回源。应用组件面板的缓存分区直接使用这些指标。
+`Config.Metrics` 复用 [`metrics.CacheMetrics`](../metrics/README.md)：命中、未命中、访问错误按 `business_cache_lookups_total{cache_name,result}` 统计；实际回源只由执行回源的一方记录一次 `business_cache_loads_total` 与 `business_cache_load_duration_seconds`，合并等待的调用方不重复计数，`ErrNotFound` 记为成功回源。各指标的标签见[指标目录](../metrics/catalog.md#缓存)。
 
 ```mermaid
 flowchart TD
