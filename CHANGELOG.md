@@ -3,14 +3,6 @@
 本文件记录面向调用方的版本变化。版本是否已经发布以 Git tag 和对应提交为准；“计划中”内容不能作为已发布能力依赖。
 
 ## 计划中
-- Cron、Once 和 Daemon 的默认失败日志关联本次执行的 trace 和 span。Job 与 Queue Worker 的失败日志支持本地诊断字段、首次捕获的代码栈和 panic 恢复栈。任务 span 仅记录受控错误分类。Queue 的领取、重试、归档、`LastError` 与回调契约保持不变。
-- **升级风险**　Once 默认失败日志由一条 `job=once` 改为每个失败任务一条，`job` 使用注册名。Daemon 未取消就返回 nil 时记录 `error=unexpected_exit`。自定义回调和 `Start` 返回值不变。
-- **升级风险**　依赖 `job.failed` 的 `error` 原文或 Job span 错误文本的查询需改用分类和结构化字段。Job 次数与耗时的 `status`、Queue 尝试次数与耗时的 `queue_result` 增加 `stopped`。告警应明确匹配 `failure` 或 `error`，排除协作停机。
-
-- 新增 `errors.WithStack`，可在内部故障首次返回时记录本地栈。5xx 优先显示原因链中更靠近故障的位置。
-- 新增 `(*errors.Error).WithLogFields` 和 `LogFields`。默认 HTTP/gRPC 一元错误日志显示显式声明的本地字段。忽略常见凭据键及其复数、含独立 `auth` 词段的键。带有效字段的本地 4xx 即使无 cause 也会记录 WARN，升级时请关注告警量。protobuf 校验日志可显示首个字段、规则类别和校验错误数。响应协议保持不变。
-
-- 修复 components 示例中只投递的 `components-backlog` 队列缺少积压指标的问题。示例显式注册并注销统计回调，Worker 默认行为不变。
 
 <!-- changelog:auto:start -->
 ### 提交记录
@@ -18,6 +10,65 @@
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
 - 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.21.0（2026-12-22）
+
+本版为 HTTP、gRPC 和后台任务补充本地错误上下文。业务代码可在首次捕获内部故障时保存调用栈。无需新增配置，响应协议、队列领取与重试策略、归档、`LastError` 和失败回调契约保持不变。
+
+### 升级风险
+
+- **4xx 日志量。** 本地 4xx 带有效诊断字段时，即使没有 cause，默认错误边界也会记录 WARN。需要查看这些字段的服务请保留 WARN 日志，并检查日志量和告警阈值。
+- **任务日志与追踪。** `job.failed` 的 `error` 和任务 span 中的错误信息改用受控分类。依赖错误原文的查询请改用分类和结构化字段。Once 默认日志从一条 `job=once` 改为每个失败任务一条，`job` 使用注册名。自定义回调仍接收一次聚合错误，`Start` 返回行为不变。
+- **停机指标。** Job 执行次数和耗时的 `status`、Queue 尝试次数和耗时的 `queue_result` 新增 `stopped`。失败告警请分别匹配 `status="failure"` 和 `queue_result="error"`，避免把协作停机算作故障。
+
+### 新增
+
+- [本地错误诊断](pkg/errors/README.md#记录本地原因)新增 `(*errors.Error).WithLogFields` 和 `LogFields`，用于声明和读取仅写入当前服务故障日志的字段。框架会忽略常见凭据键及其复数、含独立 `auth` 词段的键。调用方仍需确认字段值可以写入日志。
+- [HTTP 和 gRPC 一元请求](pkg/server/README.md#请求错误边界与安全日志)的 protobuf 校验日志可显示错误总数及首条错误中可识别的字段和规则。内部故障可用 `errors.WithStack` 保存现场，再用 `%w` 或 `WithCause` 保留原因链。5xx 日志优先定位首次捕获的有效本地栈。
+- [Cron、Once 和 Daemon](pkg/job/README.md#失败定位与停机) 启用任务追踪后，默认失败日志关联本次执行的 trace ID 和 span ID。Job 与 [Queue Worker](pkg/queue/README.md#处理器失败与停机) 的失败日志支持本地诊断字段、故障栈和 panic 恢复栈。
+
+### 修复
+
+- 停机或丢锁时保留同时发生的真实故障和 panic。Queue Worker 区分停机前的执行超时与取消后返回的下游超时。Daemon 在未取消时返回 nil，默认失败日志标记 `error=unexpected_exit`，执行指标仍计为成功。
+- [components 示例](examples/components/README.md)为只投递的 `components-backlog` 队列显式注册积压统计，并在清理时注销。Worker 默认行为不变。
+
+### 文档
+
+- [Consul](contrib/registry/consul/README.md) 补充 readiness 与服务发现的关系。最后一个健康实例被移除后，已有客户端仍可能向旧地址发送请求。
+
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+**新增**
+
+- **errors**：显式记录本地诊断字段并保留首次故障栈（`a8f643c`）
+
+**修复**
+
+- **job**：统一 Once 与 Daemon 的安全失败诊断（`5b76b5d`）
+- **queue**：区分停机前的执行超时和取消后的下游超时（`a13c0fd`）
+- **job,queue**：保留丢锁时的 panic 和停机前的超时分类（`76afc09`）
+- **job,queue**：关联 Cron 失败追踪并区分后台任务故障与协作停机（`19af3a1`）
+- **examples**：注册仅投递队列的积压统计并验证清理和指标增量（`fb06fa4`）
+- **errors**：过滤本地诊断字段中的常见凭据复数和 auth 词段（`7c754d3`）
+- **errors**：保留 gRPC 和含空指针聚合错误的外层采集栈（`f63980a`）
+- **errors**：读取未归一化的故障栈并保护空错误的诊断访问（`dde4c24`）
+
+**重构**
+
+- 统一本地栈查找与日志字段读取，分离队列诊断和写回（`e7be669`）
+
+**文档**
+
+- **consul**：clarify readiness and existing client routing when no endpoints remain（`3a6d0f2`）
+- **changelog**：刷新 v2.20.0 标签对应的提交记录（`155847d`）
+
+**测试**
+
+- **job**：验证 Daemon 失败诊断和意外退出时的指标与追踪（`8b6e8d3`）
 <!-- changelog:auto:end -->
 
 ## v2.20.0（2026-12-21）
