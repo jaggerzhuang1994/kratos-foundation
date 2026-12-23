@@ -16,6 +16,7 @@ import (
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
 	fe "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // These tests kill mutations that classify task kinds incorrectly, delay Cron
@@ -514,7 +515,10 @@ func TestManagerDefaultFailureDiagnostics(t *testing.T) {
 			WithLogFields("stage", "write", "token", "private-marker")
 	}))
 	spec.RegisterOnce("warmup", TaskFunc(func(context.Context) error { panic("private-marker") }))
-	spec.RegisterDaemon("dispatcher", TaskFunc(func(context.Context) error { return failure }))
+	spec.RegisterDaemon("dispatcher", TaskFunc(func(context.Context) error {
+		return fe.New(503, "DISPATCH_FAILED", "private-marker").WithCause(fe.WithStack(failure)).
+			WithLogFields("stage", "dispatch")
+	}))
 	manager, err := NewManager(logger, spec, obs.tracingProvider, obs.metricsProvider, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -546,14 +550,14 @@ func TestManagerDefaultFailureDiagnostics(t *testing.T) {
 		case "warmup":
 			want = append(want, "error=panic", "stack=", "TestManagerDefaultFailureDiagnostics.func")
 		case "dispatcher":
-			want = append(want, "error=execution_error")
+			want = append(want, "error=execution_error", "code=503", "error_reason=DISPATCH_FAILED", "error.stage=dispatch", "stack=")
 		}
 		for _, fragment := range want {
 			if !strings.Contains(line, fragment) {
 				t.Errorf("%s missing %q: %s", span.Name, fragment, line)
 			}
 		}
-		if span.Name != "migration" && strings.Contains(line, "error.stage=") {
+		if span.Name == "warmup" && strings.Contains(line, "error.stage=") {
 			t.Errorf("diagnostics crossed jobs: %s", line)
 		}
 	}
@@ -615,9 +619,10 @@ func TestManagerDefaultOnceFailureHandoff(t *testing.T) {
 func TestManagerTreatsUnexpectedSuccessfulDaemonExitAsFailure(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
 		obs := newRuntimeObservability(t)
+		logger := obs.logger.With(foundationlog.TraceIDKey, kratostracing.TraceID(), foundationlog.SpanIDKey, kratostracing.SpanID())
 		spec := NewSpec()
-		spec.Option(WithTracing(false)).RegisterDaemon("scanner", TaskFunc(func(context.Context) error { return nil }))
-		manager, err := NewManager(obs.logger, spec, obs.tracingProvider, obs.metricsProvider, nil)
+		spec.RegisterDaemon("scanner", TaskFunc(func(context.Context) error { return nil }))
+		manager, err := NewManager(logger, spec, obs.tracingProvider, obs.metricsProvider, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -629,8 +634,24 @@ func TestManagerTreatsUnexpectedSuccessfulDaemonExitAsFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if logs := string(raw); strings.Count(logs, "event=job.failed") != 1 || !strings.Contains(logs, "error=unexpected_exit") || len(obs.spans.GetSpans()) != 0 {
-			t.Fatal(logs)
+		// 执行链成功返回后，Manager 才判定常驻任务意外退出。
+		spans := obs.spans.GetSpans()
+		if len(spans) != 1 || spans[0].Status.Code != codes.Ok {
+			t.Fatalf("unexpected execution spans: %v", spans)
+		}
+		labels := map[string]string{metricLabelJobName: "scanner", metricLabelStatus: "success"}
+		if sample := findJobMetricSample(t, obs.metricsProvider, jobRunsInstrumentName, labels); sample.counter != 1 {
+			t.Fatalf("success counter = %v", sample.counter)
+		}
+		sc := spans[0].SpanContext
+		if strings.Count(string(raw), "event=job.failed") != 1 {
+			t.Fatal(string(raw))
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "event=job.failed") && (!strings.Contains(line, "error=unexpected_exit") ||
+				!strings.Contains(line, "trace.id="+sc.TraceID().String()) || !strings.Contains(line, "span.id="+sc.SpanID().String())) {
+				t.Fatal(line)
+			}
 		}
 	})
 
