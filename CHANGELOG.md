@@ -63,6 +63,7 @@
 
 **文档**
 
+- **changelog**：整理 v2.21.0 错误诊断与任务观测升级说明（`5c1a3ee`）
 - **consul**：clarify readiness and existing client routing when no endpoints remain（`3a6d0f2`）
 - **changelog**：刷新 v2.20.0 标签对应的提交记录（`155847d`）
 
