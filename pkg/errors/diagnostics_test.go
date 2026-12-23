@@ -23,6 +23,26 @@ func TestLogFieldsNil(t *testing.T) {
 	}
 }
 
+func TestLogFieldsCredentialKeys(t *testing.T) {
+	base := New(422, "INVALID", "invalid")
+	for _, key := range []string{
+		"access_token", "access_tokens", "refresh_tokens_count", "credential", "credentials",
+		"api_keys", "client_apikey", "private_keys", "auth", "basic_auth", "auth_header",
+		"cookies", "passwords", "secrets", "signatures", "otps", "request_bodies",
+	} {
+		if got := base.WithLogFields(key, "secret").LogFields(); len(got) != 0 {
+			t.Errorf("accepted private key %q", key)
+		}
+	}
+	got := base.WithLogFields("auth", "secret", "author", 1, "authority", 2, "tokenized", 3,
+		"stage", 4, "field", 5, "rule", 6, "limit", 7, "attempt", 8).LogFields()
+	want := []any{"error.author", 1, "error.authority", 2, "error.tokenized", 3,
+		"error.stage", 4, "error.field", 5, "error.rule", 6, "error.limit", 7, "error.attempt", 8}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("safe fields = %v", got)
+	}
+}
+
 func TestLogFieldsStayLocal(t *testing.T) {
 	for _, env := range []string{"prod", "dev"} {
 		t.Run(env, func(t *testing.T) {

@@ -44,6 +44,32 @@ func TestLocalDiagnosticFieldsAtBoundary(t *testing.T) {
 	}
 }
 
+func TestCredentialFieldsAtBoundary(t *testing.T) {
+	for _, env := range []string{"prod", "dev"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv("APP_ENV", env)
+			logger, path := newBoundaryTestLogger(t)
+			rejected := fe.New(422, "INVALID", "invalid").WithLogFields(
+				"access_tokens", "canary", "credentials", "canary", "api_keys", "canary", "auth", "canary")
+			run := func(input error) string {
+				before := logSize(t, path)
+				_, err := normalizeErrors(logger)(func(context.Context, any) (any, error) { return nil, input })(t.Context(), nil)
+				if fe.Code(err) != 422 {
+					t.Fatal(err)
+				}
+				return logDelta(t, path, before)
+			}
+			if line := run(rejected); line != "" {
+				t.Errorf("filtered fields triggered a log: %s", line)
+			}
+			line := run(rejected.WithLogFields("stage", "validation"))
+			if strings.Contains(line, "canary") || !strings.Contains(line, "WARN ") || !strings.Contains(line, "error.stage=validation") {
+				t.Fatal(line)
+			}
+		})
+	}
+}
+
 func TestGeneratedValidationDiagnosticAtBoundary(t *testing.T) {
 	t.Setenv("APP_ENV", "prod")
 	logger, path := newBoundaryTestLogger(t)

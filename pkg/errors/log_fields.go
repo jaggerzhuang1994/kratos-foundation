@@ -13,7 +13,7 @@ import (
 var logKey = regexp.MustCompile("^[a-z][a-z0-9_]{0,47}$")
 
 // 拦截常见误用，不根据字段名推断任意业务值都安全。
-var privateLogKey = regexp.MustCompile("(^|_)(password|passwd|token|secret|authorization|cookie|otp|private_key|api_key|mnemonic|signature|credential|phone|email|body)($|_)")
+var privateLogKey = regexp.MustCompile(`(^|_)((password|passwd|token|secret|auth|authorization|cookie|otp|private_?key|api_?key|mnemonic|signature|credential|phone|email)s?|body|bodies)($|_)`)
 
 // WithLogFields 附加最多 8 对本地日志字段，不写入响应、Metadata 或错误文本。
 // 仅传入可记录的业务摘要，不要传入令牌、个人信息或请求原文。
