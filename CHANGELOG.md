@@ -3,7 +3,6 @@
 本文件记录面向调用方的版本变化。版本是否已经发布以 Git tag 和对应提交为准；“计划中”内容不能作为已发布能力依赖。
 
 ## 计划中
-
 - Cron、Once 和 Daemon 的默认失败日志关联本次执行的 trace 和 span。Job 与 Queue Worker 的失败日志支持本地诊断字段、首次捕获的代码栈和 panic 恢复栈。任务 span 仅记录受控错误分类。Queue 的领取、重试、归档、`LastError` 与回调契约保持不变。
 - **升级风险**　Once 默认失败日志由一条 `job=once` 改为每个失败任务一条，`job` 使用注册名。Daemon 未取消就返回 nil 时记录 `error=unexpected_exit`。自定义回调和 `Start` 返回值不变。
 - **升级风险**　依赖 `job.failed` 的 `error` 原文或 Job span 错误文本的查询需改用分类和结构化字段。Job 次数与耗时的 `status`、Queue 尝试次数与耗时的 `queue_result` 增加 `stopped`。告警应明确匹配 `failure` 或 `error`，排除协作停机。

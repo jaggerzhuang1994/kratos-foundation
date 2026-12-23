@@ -474,6 +474,46 @@ func TestExecutionTimeoutKeepsHandlerError(t *testing.T) {
 	})
 }
 
+func TestExecutionTimeoutPreservesLastErrorAndCallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result error
+		want   string
+	}{
+		{"nil", nil, "context deadline exceeded"},
+		{"wrapped timeout", fmt.Errorf("publish: %w", context.DeadlineExceeded), "publish: context deadline exceeded"},
+		{"unrelated failure", errors.New("private-marker"), "context deadline exceeded: private-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				obs, spans := testObservability(t)
+				store := &recorderStub{storeStub: &storeStub{}}
+				var event FailureEvent
+				worker, err := buildTestWorker(Definition[string]{Queue: "callback", Version: 1}, store,
+					func(ctx context.Context, _ string) error {
+						<-ctx.Done()
+						return tc.result
+					}, WorkerConfig{Timeout: time.Second, Retry: &RetryPolicy{MaxAttempts: 1},
+						OnFailed: func(_ context.Context, e FailureEvent) error { event = e; return nil }}, obs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				task := &Task{ID: "one", MessageVersion: "string.v1", Payload: []byte(`"callback"`)}
+				if err := worker.execute(t.Context(), &Reservation{Task: task, Token: "t", Attempts: 1}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if len(store.failed) != 1 || store.failed[0].Message != tc.want || event.LastError != tc.want || event.Cause != "timeout" {
+					t.Fatalf("archive=%v callback=%+v", store.failed, event)
+				}
+				assertAttemptException(t, spans, "timeout")
+				if strings.Contains(fmt.Sprint(obs.Logger.(*testLog).events, spans.GetSpans()), "private-marker") {
+					t.Fatal("LastError leaked into diagnostics")
+				}
+			})
+		})
+	}
+}
+
 func TestErrorMessageTruncatesOnRuneBoundary(t *testing.T) {
 	if got := errorMessage(errors.New("short")); got != "short" {
 		t.Fatalf("short message %q", got)

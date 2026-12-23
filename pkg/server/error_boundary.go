@@ -33,6 +33,7 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 			if err == nil {
 				return reply, nil
 			}
+			fields := err.LogFields()
 			if err.Code >= 500 {
 				if normalized != err {
 					err = err.WithCause(original)
@@ -44,15 +45,15 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 					}
 					summary = cause
 				}
-				failureLogger(logger, ctx, err).With(
+				failureLogger(logger, ctx, err, fields).With(
 					"error", summary,
 					// 完整错误链与堆栈随故障日志输出，不依赖 Debug 级别：线上默认 Info 也要能直接定位。
 					"error.detail", kratoslog.Valuer(func(context.Context) any {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
-			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil || len(err.LogFields()) > 0 {
-				rejection := failureLogger(logger, ctx, err)
+			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil || len(fields) > 0 {
+				rejection := failureLogger(logger, ctx, err, fields)
 				// 解析错误可能包含输入原文，旧错误的格式化还可能展开响应头。
 				if cause != nil && env.ExposeDiagnostics() {
 					rejection = rejection.With("error", cause,
@@ -67,13 +68,12 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 	}
 }
 
-func failureLogger(logger log.Logger, ctx context.Context, err *foundationerrors.Error) log.Logger {
-	fields := serverlogging.AppendErrorFields(err.LogFields(), err)
+func failureLogger(logger log.Logger, ctx context.Context, err *foundationerrors.Error, fields []any) log.Logger {
 	return requestLogger(logger, ctx).With(
 		"event", "server.request.failed",
 		"code", int(err.Code),
 		"reason", err.Reason,
-	).With(fields...)
+	).With(serverlogging.AppendErrorFields(fields, err)...)
 }
 
 // errRequestPanicked 标记由 panic 恢复出的 500，供外层错误边界识别，避免同一次 panic 记录两条故障日志。

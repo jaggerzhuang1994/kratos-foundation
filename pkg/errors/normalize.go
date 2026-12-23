@@ -125,7 +125,7 @@ func LocalRejectionCause(err error, code int32) error {
 // unknownError 仅向调用方返回稳定消息，原始诊断保留在本地因果链。
 func unknownError(err error) *Error {
 	se := New(http.StatusInternalServerError, "UNKNOWN", http.StatusText(http.StatusInternalServerError)).WithCause(err)
-	if failureSource(err) != "" {
+	if hasStack(err) {
 		return se
 	}
 	return se.WithErrStack()

@@ -147,6 +147,21 @@ func TestWithStackReadableBeforeNormalization(t *testing.T) {
 	}
 }
 
+func TestFromErrorKeepsExistingStatusAndCause(t *testing.T) {
+	root := stderrors.New("driver failure")
+	captured := captureStorageFailure(root)
+	status := New(500, "STORAGE", "unavailable").WithCause(captured).WithErrStack()
+	for _, input := range []error{status, fmt.Errorf("service: %w", status)} {
+		got := FromError(input)
+		if got != status || got.Unwrap() != captured || !stderrors.Is(got, root) {
+			t.Fatalf("changed existing status or direct cause: %+v", got)
+		}
+		if WithStack(input) != input || got.SourceLocation() != captured.(*stackError).LocalStack().Source {
+			t.Fatal("lost first capture or recorded an additional stack")
+		}
+	}
+}
+
 func TestCapturedStackOutsideRPCAndTypedNil(t *testing.T) {
 	t.Setenv("APP_ENV", "prod")
 	for _, original := range []error{

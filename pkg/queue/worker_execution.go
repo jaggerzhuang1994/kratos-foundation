@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -90,13 +91,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		)
 	}()
 	handler := w.handlers[task.MessageVersion]
-	var handlerErr, original error
-	// detailErr 只用于错误原文：执行 Context 到期时保留 Handler 自己返回的错误，分类仍以 handlerErr 为准。
-	var detailErr error
-	// interrupted 标记 Handler 因执行 Context 取消（排空超时或 Start 的 ctx 取消）而未完成。
-	interrupted := false
-	executionCanceled := false
-	cause := "handler_error"
+	// original 保留处理器返回值，handlerErr 决定写回。停机和执行超时在取消前取样。
+	var original, handlerErr, executionErr, stopErr error
+	var cause string
 	switch {
 	case reservation.Attempts > w.retry.MaxAttempts:
 		// 崩溃同样消耗领取次数，重启不能无限绕过最大尝试数。
@@ -110,60 +107,29 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		if handlerCtx.Err() == nil {
 			handlerCtx = context.WithValue(handlerCtx, executionMetadataKey{}, executionMetadata{attempt: reservation.Attempts, maxAttempts: w.retry.MaxAttempts})
 			stopRenewal := w.keepLease(handlerCtx, reservation, func() { cancel() })
-			handlerErr = invokeHandler(handlerCtx, handler, task)
-			original = handlerErr
+			original = invokeHandler(handlerCtx, handler, task)
 			stopRenewal()
 		}
-		if ctxErr := handlerCtx.Err(); ctxErr != nil {
-			executionCanceled = ctxErr == context.Canceled
-			detailErr = handlerErr
-			if detailErr != nil && !errors.Is(detailErr, ctxErr) {
-				detailErr = fmt.Errorf("%w: %v", ctxErr, detailErr)
-			}
-			handlerErr = ctxErr
+		executionErr = handlerCtx.Err()
+		handlerErr = cmp.Or(executionErr, original)
+		if handlerErr != nil {
+			stopErr = ctx.Err()
 		}
-		interrupted = handlerErr != nil && ctx.Err() != nil
 		cancel()
+		cause = handlerFailure(handlerErr)
 	}
-	// cause 是框架可识别的受控分类；原文只用于持久化和既有失败回调，不进入日志与追踪。
-	if errors.Is(handlerErr, context.DeadlineExceeded) {
-		cause = "timeout"
-	} else if errors.Is(handlerErr, errHandlerPanic) {
-		cause = "panic"
-	} else if errors.Is(handlerErr, errMessageDecode) {
-		cause = "decode_error"
-	} else if errors.Is(handlerErr, errMessageValidation) {
-		cause = "validation_error"
-	}
-	// 取消可能覆盖返回值。先保留真实故障，调度和 LastError 仍使用原来的分类。
+	diagnostic := attemptDiagnostic(cause, original, executionErr, stopErr)
 	failureLog := logger
-	panicked := errors.Is(original, errHandlerPanic)
-	if panicked {
+	if diagnostic == "panic" {
 		logger.With(observability.TaskErrorFields(original)...).Errorw("event", "queue.task.panic.recovered", "msg", "task handler panic recovered", "error", "panic")
 	} else if original != nil {
 		failureLog = logger.With(observability.TaskErrorFields(original)...)
-	}
-	var diagnostic string
-	switch {
-	case panicked:
-		diagnostic = "panic"
-	case interrupted && cause == "timeout":
-		// 停机时只认执行上下文已发生的超时，处理器另行返回的下游超时仍是业务故障。
-		diagnostic = "timeout"
-	case interrupted && original != nil && !errtree.Only(original, ctx.Err()):
-		diagnostic = "handler_error"
-	case interrupted:
-		diagnostic = "stopped"
-	case executionCanceled:
-		diagnostic = "canceled"
-	case handlerErr != nil:
-		diagnostic = cause
 	}
 	w.telemetry.RecordAttempt(spanCtx, span, w.config.Queue, w.config.Name, reservation.Attempts, diagnostic, time.Since(started))
 	// 存储操作脱离执行 Context 的取消：排空期间完成或被中止的任务都要在 StorageTimeout 内写回结果。
 	operationCtx, cancel := context.WithTimeout(context.WithoutCancel(spanCtx), w.config.StorageTimeout)
 	defer cancel()
-	if interrupted {
+	if stopErr != nil {
 		// 停机一律立即释放。并发发生的处理器故障只影响观测，不改变领取次数。
 		executionResult = diagnostic
 		if diagnostic != "stopped" {
@@ -182,10 +148,12 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	}
 	var executionError ExecutionError
 	if handlerErr != nil {
-		if detailErr == nil {
-			detailErr = handlerErr
+		// LastError 仍保留处理器原文，已包装执行错误时不重复添加前缀。
+		detail := cmp.Or(original, handlerErr)
+		if executionErr != nil && original != nil && !errors.Is(original, executionErr) {
+			detail = fmt.Errorf("%w: %v", executionErr, original)
 		}
-		executionError = ExecutionError{Message: errorMessage(detailErr), At: time.Now().UTC()}
+		executionError = ExecutionError{Message: errorMessage(detail), At: time.Now().UTC()}
 	}
 	result := "success"
 	switch {
@@ -238,8 +206,8 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 		result = "storage_error"
 		// 写回失败时没有重试或归档事件，仍需保留处理器本身的故障。
 		// 失去租约后协作退出是预期行为，由队列的丢租约告警说明。
-		leaseCanceled := executionCanceled && errtree.Only(original, context.Canceled)
-		if original != nil && !panicked && !leaseCanceled {
+		leaseCanceled := executionErr == context.Canceled && errtree.Only(original, context.Canceled)
+		if original != nil && diagnostic != "panic" && !leaseCanceled {
 			failureLog.Errorw("event", "queue.task.handler_failed", "msg", "task handler failed", "error", diagnostic)
 		}
 	}
@@ -249,6 +217,42 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	}
 	w.telemetry.RecordMessage(spanCtx, w.config.Queue, w.config.Name, result, time.Since(started))
 	return err
+}
+
+// handlerFailure 是重试、归档和失败回调使用的分类，空串表示成功。
+func handlerFailure(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, errHandlerPanic):
+		return "panic"
+	case errors.Is(err, errMessageDecode):
+		return "decode_error"
+	case errors.Is(err, errMessageValidation):
+		return "validation_error"
+	default:
+		return "handler_error"
+	}
+}
+
+// attemptDiagnostic 只决定观测分类。停机不能掩盖已发生的执行超时、业务故障或 panic。
+func attemptDiagnostic(cause string, original, executionErr, stopErr error) string {
+	switch {
+	case errors.Is(original, errHandlerPanic):
+		return "panic"
+	case stopErr != nil && cause == "timeout":
+		return "timeout"
+	case stopErr != nil && original != nil && !errtree.Only(original, stopErr):
+		return "handler_error"
+	case stopErr != nil:
+		return "stopped"
+	case executionErr == context.Canceled:
+		return "canceled"
+	default:
+		return cause
+	}
 }
 
 // taskSpanContext 返回任务级的父 span 上下文，同一任务的每次执行都是它的子 span，因而共用 trace.id。

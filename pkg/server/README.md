@@ -649,6 +649,7 @@ flowchart TD
 服务端错误边界使用 `event=server.request.failed` 记录 `code`、`reason`、操作和请求 trace。可用时还会附加业务码、本地来源、公开元数据键名和[显式声明的本地字段](../errors/README.md#记录本地原因)。
 
 - 本地结构化 4xx 带 cause 或本地字段时记录 WARN。生产环境有 cause 时只记录其 Go 类型 `cause_type`，请求 debug 也不会打开原文。仅在 `env.ExposeDiagnostics()` 允许时记录该 cause 的 `error` 和 `error.detail`。其他普通拒绝、网关翻译后的取消和已交付的远端拒绝沿用访问摘要。
+- 手工校验可通过 `WithLogFields("field", "quantity", "rule", "non_negative")` 记录拒绝原因。重复指定同一键时只输出最后一个有效值。字段仅在本服务的故障日志出现，跨服务排查请按 trace ID 回到错误产生的服务。
 - protobuf 请求的 `ValidateAll` 校验失败时记录 `error.validation_count`。首条错误的字段名和规则可识别时附加 `error.field` 和 `error.rule`，省略索引、map 键和具体取值。此限制针对日志摘要，原有校验响应契约保持不变。
 - 5xx 用 ERROR 输出紧凑的 `error` 和完整的 `error.detail`。本地单条原因链优先定位到首次捕获的有效栈，遇到远端协议边界或多分支时停止。普通错误可用 `errors.WithStack` 在故障现场采集，详细日志可据此显示 `error.source`。panic 沿用单独的恢复日志。
 

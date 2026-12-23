@@ -202,6 +202,8 @@ flowchart TD
 
 执行上下文先超时再收到停机信号时，诊断记录 `timeout`。若停机取消在先，处理器另行返回的下游超时归为 `handler_error`。两种情况都按停机流程立即释放。丢失租约后处理器只返回取消时，不额外上报处理器故障。
 
+诊断分类不参与重试和归档决策。执行超时且需要写回时，失败回调的 `Cause` 仍为 `timeout`。若处理器返回 `fmt.Errorf("publish: %w", ctx.Err())`，存储和回调中的 `LastError` 均为 `publish: context deadline exceeded`，不会重复添加超时前缀。
+
 每个有效领取在 Handler 调度前记录 `INFO event=queue.task.execution.started`，结束时无论成功、重试、最终失败、应用停止或存储失败都记录 `INFO event=queue.task.execution.finished`，包含 `result=success|retry|failed|stopped|handler_error|timeout|panic|storage_error` 和覆盖 Handler、状态持久化及失败回调的 `duration`。日志还记录队列、Worker、任务 ID、消息版本（task.message_version）、次数、重试等待时间或受控失败分类；`reason` 保留最终处理分类，`error` 区分 `handler_missing`、`timeout`、`panic`、`attempts_exhausted`、`decode_error`、`validation_error` 和 `handler_error`。执行失败和重试日志不带 `error.detail`。Handler 错误原文和 panic 值不写入框架执行日志或异常事件。一个任务一条 trace：`trace.id` 由任务 ID 确定（UUID 形式的任务 ID 去掉连字符即 `trace.id`，其他 ID 取队列名与 ID 的摘要），首次执行与每次重试共用，以 Link 关联投递方 span，baggage 照常传播，采样沿用投递方的决定。同一请求或定时任务批量投递的任务不再共用一个 `trace.id`；一个任务的框架日志、Handler 通过 Context 输出的业务日志和下游调用都带该任务的 `trace.id`。执行 Context 另带日志字段 `queue`、`task.id`，重试的执行再带 `task.retry`（第几次重试，首次执行不带）；存在有效投递上下文时，任务执行日志和 Handler 上下文另记投递方的 `dispatch.trace.id`；开始与结束日志为 Info 级别，结束日志相当于任务的访问日志，任务量大到需要关闭时把 `queue` 模块级别调到 warn。Handler panic 另记一条 `ERROR event=queue.task.panic.recovered`（含恢复点的代码栈），不受日志级别限制并计入 `log_events_total`。指标标签使用逻辑队列和 Worker 名称，勿用任务 ID 构造这些名称。追踪异常事件使用相同的受控分类。协作停机时没有异常事件，执行上下文因续租丢失被取消时为 `canceled`。任务自身超时仍为 `timeout`，重试和归档策略不变。
 
 **执行错误持久化**

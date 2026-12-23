@@ -73,7 +73,7 @@ var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-
 
 // SourceLocation 返回本地文件名和行号。内部故障优先使用单条原因链上最早的业务栈。
 func (e *Error) SourceLocation() string {
-	if e == nil || e.receivedHTTPStatus || e.receivedGRPCStack || e.gatewayStatus {
+	if e == nil || e.remoteStatus() {
 		return ""
 	}
 	// 归一化的超时已经丢弃原业务状态，不再从原因链取回那个状态的来源。

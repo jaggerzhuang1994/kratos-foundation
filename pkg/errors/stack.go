@@ -30,7 +30,7 @@ func (e *stackError) LocalStack() errtree.LocalStack {
 	afterPanic := false
 	for {
 		frame, more := frames.Next()
-		location := filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+		location := frameLocation(frame)
 		// recover 内采集时，越过恢复函数和运行时帧定位触发 panic 的调用点。
 		if frame.Function == "runtime.gopanic" {
 			afterPanic = true
@@ -50,6 +50,10 @@ func (e *stackError) LocalStack() errtree.LocalStack {
 	return errtree.LocalStack{Source: source, Frames: text.String()}
 }
 
+func frameLocation(frame runtime.Frame) string {
+	return filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+}
+
 func (e *stackError) Format(s fmt.State, verb rune) {
 	if verb == 'q' {
 		_, _ = fmt.Fprintf(s, "%q", e.Error())
@@ -67,47 +71,50 @@ func WithStack(err error) error {
 	if errtree.IsNil(err) {
 		return nil
 	}
-	if failureSource(err) != "" {
+	if hasStack(err) {
 		return err
 	}
 	return &stackError{error: err, frames: callers(3)}
 }
 
-// FromError 通常直接返回内层状态。WithStack 在状态外采集的栈需要随包装链一起保留。
-func keepOuterStack(se *Error, err error, hasTypedNil bool) *Error {
-	for outer := err; !errtree.IsNil(outer); outer = errors.Unwrap(outer) {
-		switch e := outer.(type) {
-		case *stackError:
-			if hasTypedNil {
-				// 只展开帧，避免格式化可能包含空指针的聚合错误。
-				return se.WithMetadata(map[string]string{mdErrStackKey: fmt.Sprintf("%+v", e.frames)})
-			}
-			return se.WithCause(err)
-		case errstatus.Structured, interface{ GRPCStatus() *status.Status }:
-			return se
-		}
-	}
-	return se
-}
-
-// 只沿单条因果链查找。遇到远端协议边界或聚合分支就停止，不借用其他错误的位置。
-func failureSource(err error) string {
-	var source string
+// findStack 只沿单条本地因果链查找，旧版栈只取来源行。
+// FromError 只需检查状态外的包装，状态自身已持有内层原因。
+func findStack(err error, outerOnly bool) (frames *stack, source string) {
 	for ; !errtree.IsNil(err); err = errors.Unwrap(err) {
 		switch e := err.(type) {
 		case *stackError:
-			frame, _ := runtime.CallersFrames(*e.frames).Next()
-			return filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+			return e.frames, ""
 		case errstatus.Structured:
-			if se, ok := e.(*Error); ok && (se.receivedHTTPStatus || se.receivedGRPCStack || se.gatewayStatus) {
-				return source
+			if outerOnly {
+				return nil, ""
+			}
+			if se, ok := e.(*Error); ok && se.remoteStatus() {
+				return nil, source
 			}
 			if loc := sourceLine(e.GetMetadata()[mdErrStackKey]); loc != "" {
 				source = loc
 			}
 		case interface{ GRPCStatus() *status.Status }:
-			return source
+			return nil, source
 		}
 	}
-	return source
+	return nil, source
+}
+
+func (e *Error) remoteStatus() bool {
+	return e.receivedHTTPStatus || e.receivedGRPCStack || e.gatewayStatus
+}
+
+func failureSource(err error) string {
+	frames, source := findStack(err, false)
+	if frames == nil {
+		return source
+	}
+	frame, _ := runtime.CallersFrames(*frames).Next()
+	return frameLocation(frame)
+}
+
+func hasStack(err error) bool {
+	frames, source := findStack(err, false)
+	return frames != nil || source != ""
 }

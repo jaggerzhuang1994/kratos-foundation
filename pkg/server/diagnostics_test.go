@@ -21,6 +21,7 @@ func TestLocalDiagnosticFieldsAtBoundary(t *testing.T) {
 		input error
 		want  []string
 	}{
+		{"explicit rejection", fe.New(422, "VALIDATOR", "hidden").WithLogFields("field", "minimum_receive_amount").WithLogFields("rule", "non_negative", "field", "minimum_receive_amount"), []string{"WARN ", "error.field=minimum_receive_amount", "error.rule=non_negative"}},
 		{"no cause", fe.New(422, "INVALID", "hidden").WithReasonCode(42).WithLogFields("field", "price", "rule", "decimal").WithErrStack(), []string{"WARN ", "reason_code=42", "error.source=diagnostics_test.go:", "error.field=price", "error.rule=decimal"}},
 		{"wrapped", fmt.Errorf("adapter: %w", fe.New(403, "DENIED", "hidden").WithLogFields("stage", "membership").WithCause(errors.New("secret"))), []string{"WARN ", "error.stage=membership", "cause_type="}},
 		{"storage", fe.New(500, "DB", "unavailable").WithCause(fe.WithStack(errors.New("driver failure"))).WithLogFields("resource_id", uint64(17)), []string{"ERROR ", "error.source=diagnostics_test.go:", "error.resource_id=17", "driver failure", "error.detail="}},
@@ -33,8 +34,8 @@ func TestLocalDiagnosticFieldsAtBoundary(t *testing.T) {
 			}
 			line := logDelta(t, path, before)
 			for _, want := range tc.want {
-				if !strings.Contains(line, want) {
-					t.Errorf("%q missing from %s", want, line)
+				if !strings.Contains(line, want) || (strings.HasPrefix(want, "error.") && strings.Count(line, want) != 1) {
+					t.Errorf("missing or duplicate diagnostic %q in %s", want, line)
 				}
 			}
 			if strings.Count(line, "event=server.request.failed ") != 1 || strings.Contains(line, "private request") || strings.Contains(line, "secret") || strings.Contains(line, "hidden") {
