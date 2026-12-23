@@ -4,15 +4,45 @@
 
 ## 计划中
 
-- **升级风险**　移除仓库预设的 Grafana 面板、Prometheus 告警与记录规则、配套部署文件和 `observability-*`、`test-observability` 命令。已使用这些文件的应用请在升级前保存所需配置。框架运行时指标、追踪与 `/metrics` 接口保持不变。
-- [指标目录](pkg/metrics/catalog.md) 按组件列出指标族、类型、单位、标签与采集条件。组件示例独立启动，使用 `make components-down` 停止。
-
 <!-- changelog:auto:start -->
 ### 提交记录
 
 > 由 `make changelog` 按 Git tag 生成，请勿手改本块。
 
 - 无新增提交
+<!-- changelog:auto:end -->
+
+## v2.22.0（2026-12-23）
+
+本版提供统一的[指标目录](pkg/metrics/catalog.md)，供应用和 agent 按需配置面板与告警。框架的 Go 公共 API、运行时指标、追踪和 `/metrics` 接口保持不变。
+
+### 升级风险
+
+- 仓库移除了预设的 Grafana 面板、Prometheus 告警与记录规则以及配套部署文件。引用这些文件的项目请在升级前从 `v2.21.0` 保存所需配置，并更新部署脚本中的文件路径。
+- 移除了 `make observability-*` 和 `make test-observability`。若旧版本地监控示例仍在运行，请先在旧版本执行 `make observability-down`。新版 [kind 示例](test/demo/README.md) 不再安装监控套件，可通过管理端口查看各应用的指标。
+
+### 指标目录与校验
+
+- 目录按 15 个类别列出 123 个指标族的名称、类型、单位、标签和采集条件，说明进程指标的平台差异及 OpenTelemetry 标签组合超限后的聚合行为。
+- 使用 `make test-metrics` 校验默认 Provider，或用 `make test-metrics METRICS_FILE=sample.prom` 对照应用的实际抓取结果。校验会提示溢出样本，仍检查指标类型和普通样本的必需标签。
+- [组件示例](test/components/README.md) 可独立运行。用 `make components-up` 启动，运行 `make components-exercise` 验证指标增量，完成后用 `make components-down` 停止。
+
+<!-- changelog:auto:start -->
+### 提交记录
+
+> 由 `make changelog` 按 Git tag 生成，请勿手改本块。
+
+**修复**
+
+- **metrics**：识别目录校验中的 OTel 溢出样本并说明进程指标平台差异（`1d779bd`）
+
+**重构**
+
+- **metrics**：用分类指标目录和实际采集校验替代预设监控面板（`1e92205`）
+
+**文档**
+
+- **changelog**：刷新 v2.21.0 标签对应的提交记录（`45c8147`）
 <!-- changelog:auto:end -->
 
 ## v2.21.0（2026-12-22）
