@@ -256,7 +256,7 @@ if err := repo.Save(ctx, item); err != nil {
 }
 ```
 
-这里的 `errors` 指 Foundation 的 `pkg/errors`。本地失败日志会记录 `code`、`error_reason`、`error.stage`、底层类型、`error.source` 和已捕获的 `stack`。普通错误没有业务栈时无法事后还原。panic 记录恢复时的代码帧。默认 Cron 日志和 Job span 不展开业务错误原文、panic 值或请求数据。自定义 ErrorHandler 仍收到实际错误并负责安全记录。Once 的错误聚合与 Daemon 的退出处理保持原有语义。
+这里的 `errors` 指 Foundation 的 `pkg/errors`。本地失败日志会记录 `code`、`error_reason`、`error.stage`、底层类型、`error.source` 和已捕获的 `stack`。普通错误没有业务栈时无法事后还原。panic 记录恢复时的代码帧。默认 Cron 日志和 Job span 不展开业务错误原文、panic 值或请求数据。自定义 ErrorHandler 仍收到实际错误并负责安全记录。Once 的错误聚合与 Daemon 的退出处理保持原有语义。二者的默认失败回调仍可能在同名 `job.failed` 事件中记录原始错误及 panic 值，请勿在错误中携带敏感数据。
 
 执行日志的 `result`、span 属性 `job.result`、次数与耗时的 `status` 使用一致分类。返回 nil 为 `success`。运行上下文被取消且返回的错误仅来自这次取消时为 `stopped`，没有失败回调或异常事件，span 状态为 Unset。任务自身超时、执行期间丢锁、取消同时返回业务失败以及 panic 均为 `failure`。告警请明确匹配 `status="failure"`。
 

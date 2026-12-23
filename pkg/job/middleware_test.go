@@ -240,6 +240,17 @@ func TestExecutionFailureClassification(t *testing.T) {
 	if jobFailure(errClusterLockLost) != "lock_lost" || jobFailure(context.DeadlineExceeded) != "timeout" {
 		t.Fatal("lost lock or deadline misclassified")
 	}
+	obs := newRuntimeObservability(t)
+	middleware := tracingMiddleware(newJobTracingProvider(obs.tracingProvider, true))
+	task := newManagedJob("sync", TaskFunc(func(context.Context) error { panic("private-marker") }), []Middleware{middleware})
+	err := task.job.Run(withJobName(ctx, "sync"))
+	spans := obs.spans.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("execution spans = %d", len(spans))
+	}
+	if spans[0].Status.Description != "panic" || jobFailure(err) != "panic" {
+		t.Fatalf("lost lock hid panic: span=%v log=%s", spans[0].Status, jobFailure(err))
+	}
 }
 
 func TestDisabledObservabilityLeavesRecoveryActive(t *testing.T) {

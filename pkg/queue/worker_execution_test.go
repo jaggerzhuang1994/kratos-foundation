@@ -158,6 +158,43 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 	})
 }
 
+func TestExecutionDeadlineBeforeShutdown(t *testing.T) {
+	for _, returnDeadline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("returnDeadline=%t", returnDeadline), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				obs, spans := testObservability(t)
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				var releasedAt time.Time
+				store := &recorderStub{storeStub: &storeStub{release: func(_ context.Context, _ *Reservation, at time.Time) error {
+					releasedAt = at
+					return nil
+				}}}
+				handler := func(ctx context.Context, _ *Task) error {
+					<-ctx.Done()
+					stop()
+					if returnDeadline {
+						return ctx.Err()
+					}
+					return nil
+				}
+				w, err := newWorker[*Task](workerConfig{Name: "worker", Queue: "mail", Timeout: time.Second}, store, map[string]taskHandler{"v1": handler}, obs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := &Reservation{Task: &Task{ID: "id", MessageVersion: "v1"}, Token: "t", Attempts: 1}
+				if err := w.execute(ctx, r, time.Now()); err != nil || !releasedAt.Equal(time.Now()) || len(store.released)+len(store.failed) != 0 {
+					t.Fatalf("shutdown did not release immediately: %v, %v", err, releasedAt)
+				}
+				assertAttemptException(t, spans, "timeout")
+				if logs := strings.Join(obs.Logger.(*testLog).events, "\n"); !strings.Contains(logs, "resulttimeout") {
+					t.Fatal(logs)
+				}
+			})
+		})
+	}
+}
+
 func TestExecutionStorageFailureAndBackoff(t *testing.T) {
 	obs, _ := testObservability(t)
 	failure := errors.New("store failed")

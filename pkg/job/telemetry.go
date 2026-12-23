@@ -203,7 +203,8 @@ func (*jobTracingProvider) recordEnd(ctx context.Context, span trace.Span, err e
 	switch result {
 	case "failure":
 		if errors.Is(context.Cause(ctx), errClusterLockLost) {
-			err = errClusterLockLost
+			// 锁中间件在 span 结束后才汇总丢锁错误，不能覆盖同时发生的 panic。
+			err = errors.Join(err, errClusterLockLost)
 		}
 		reason := jobFailure(err)
 		span.RecordError(errors.New(reason))

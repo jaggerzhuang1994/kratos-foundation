@@ -147,6 +147,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	switch {
 	case panicked:
 		diagnostic = "panic"
+	case interrupted && (cause == "timeout" || errtree.Is(original, context.DeadlineExceeded)):
+		// 处理器等待超时后才退出，期间可能又收到停机信号。
+		diagnostic = "timeout"
 	case interrupted && original != nil && !errtree.Only(original, ctx.Err()):
 		diagnostic = "handler_error"
 	case interrupted:
@@ -234,7 +237,9 @@ func (w *Worker[T]) execute(ctx context.Context, reservation *Reservation, claim
 	if err != nil {
 		result = "storage_error"
 		// 写回失败时没有重试或归档事件，仍需保留处理器本身的故障。
-		if original != nil && !panicked {
+		// 失去租约后协作退出是预期行为，由队列的丢租约告警说明。
+		leaseCanceled := executionCanceled && errtree.Only(original, context.Canceled)
+		if original != nil && !panicked && !leaseCanceled {
 			failureLog.Errorw("event", "queue.task.handler_failed", "msg", "task handler failed", "error", diagnostic)
 		}
 	}
