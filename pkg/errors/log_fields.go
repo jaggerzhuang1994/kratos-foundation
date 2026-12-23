@@ -18,6 +18,9 @@ var privateLogKey = regexp.MustCompile("(^|_)(password|passwd|token|secret|autho
 // WithLogFields 附加最多 8 对本地日志字段，不写入响应、Metadata 或错误文本。
 // 仅传入可记录的业务摘要，不要传入令牌、个人信息或请求原文。
 func (e *Error) WithLogFields(kv ...any) *Error {
+	if e == nil {
+		return nil
+	}
 	out := clone(e)
 	out.logFields = slices.Clone(e.logFields)
 	for len(kv) >= 2 {
@@ -62,5 +65,8 @@ func logScalar(v any) bool {
 
 // LogFields 返回带 error. 前缀的本地日志字段副本，供错误边界使用。
 func (e *Error) LogFields() []any {
+	if e == nil {
+		return nil
+	}
 	return slices.Clone(e.logFields)
 }

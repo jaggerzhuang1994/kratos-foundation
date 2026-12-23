@@ -43,6 +43,19 @@ func WithStack(err error) error {
 	return &stackError{error: err, frames: callers(3)}
 }
 
+// FromError 通常直接返回内层状态。WithStack 在状态外采集的栈需要随包装链一起保留。
+func keepOuterStack(se *Error, err error) *Error {
+	for outer := err; !errtree.IsNil(outer); outer = errors.Unwrap(outer) {
+		switch outer.(type) {
+		case *stackError:
+			return se.WithCause(err)
+		case errstatus.Structured, interface{ GRPCStatus() *status.Status }:
+			return se
+		}
+	}
+	return se
+}
+
 // 只沿单条因果链查找。遇到远端协议边界或聚合分支就停止，不借用其他错误的位置。
 func failureSource(err error) string {
 	var source string

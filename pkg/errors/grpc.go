@@ -67,7 +67,7 @@ func FromError(err error) *Error {
 	}
 	state := errstatus.Resolve(err)
 	if se := localStatus(state.Local); se != nil {
-		return se
+		return keepOuterStack(se, err)
 	}
 	gs := state.GRPC
 	if gs == nil {
@@ -75,7 +75,7 @@ func FromError(err error) *Error {
 		if state.HasTypedNil {
 			return New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
 		}
-		return New(errors.UnknownCode, errors.UnknownReason, err.Error())
+		return keepOuterStack(New(errors.UnknownCode, errors.UnknownReason, err.Error()), err)
 	}
 	restored, _ := fromGRPCStatus(gs)
 	return restored

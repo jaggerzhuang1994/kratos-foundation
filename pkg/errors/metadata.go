@@ -251,9 +251,6 @@ func ErrStack(err error) string {
 	if errtree.IsNil(err) {
 		return ""
 	}
-	if failureSource(err) != "" && errstatus.Resolve(err).Local == nil {
-		return causeDiagnostics(err, "")
-	}
 	return FromError(err).ErrStack()
 }
 

@@ -14,6 +14,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestLogFieldsNil(t *testing.T) {
+	for _, err := range []error{nil, (*Error)(nil)} {
+		se := FromError(err)
+		if se.LogFields() != nil || se.WithLogFields("field", "quantity") != nil {
+			t.Fatal("diagnostics must preserve nil")
+		}
+	}
+}
+
 func TestLogFieldsStayLocal(t *testing.T) {
 	for _, env := range []string{"prod", "dev"} {
 		t.Run(env, func(t *testing.T) {
@@ -90,6 +99,27 @@ func TestWithStackPreservesChainAndLocation(t *testing.T) {
 	}
 	if Code(Normalize(WithStack(status.Error(codes.PermissionDenied, "no")))) != 403 {
 		t.Fatal("rpc changed")
+	}
+}
+
+func TestWithStackReadableBeforeNormalization(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	base := New(500, "STORAGE", "storage failure").WithReasonCode(51001).WithLogFields("stage", "read")
+	for _, original := range []error{base, fmt.Errorf("lookup: %w", base), stderrors.New("driver")} {
+		captured := WithStack(original)
+		wrapped := fmt.Errorf("service: %w", captured)
+		for _, err := range []error{captured, wrapped, Normalize(wrapped)} {
+			se := FromError(err)
+			if !strings.HasPrefix(se.SourceLocation(), "diagnostics_test.go:") || strings.Count(ErrStack(err), "pkg/errors.TestWithStackReadableBeforeNormalization") != 1 {
+				t.Fatalf("source %q, detail %q", se.SourceLocation(), ErrStack(err))
+			}
+			if stderrors.Is(original, base) && (se.ReasonCode() != 51001 || !reflect.DeepEqual(se.LogFields(), base.LogFields()) || !stderrors.Is(err, original)) {
+				t.Fatal("status or cause changed")
+			}
+		}
+	}
+	if base.ErrStack() != "" || base.SourceLocation() != "" {
+		t.Fatal("mutated original error")
 	}
 }
 
