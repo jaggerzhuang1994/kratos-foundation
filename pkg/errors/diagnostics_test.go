@@ -123,6 +123,26 @@ func TestWithStackReadableBeforeNormalization(t *testing.T) {
 	}
 }
 
+func TestCapturedStackOutsideRPCAndTypedNil(t *testing.T) {
+	t.Setenv("APP_ENV", "prod")
+	for _, original := range []error{
+		status.Error(codes.Internal, "upstream"),
+		fmt.Errorf("lookup: %w", status.Error(codes.Internal, "upstream")),
+		stderrors.Join((*json.SyntaxError)(nil), stderrors.New("other")),
+	} {
+		captured := WithStack(original)
+		if Code(captured) != Code(original) || !stderrors.Is(captured, original) {
+			t.Fatal("lost status or cause")
+		}
+		if source := FromError(captured).SourceLocation(); !strings.HasPrefix(source, "diagnostics_test.go:") {
+			t.Fatalf("unexpected source: %q", source)
+		}
+		if detail := ErrStack(captured); strings.Count(detail, "pkg/errors.TestCapturedStackOutsideRPCAndTypedNil") != 1 || strings.Contains(detail, "PANIC=") {
+			t.Fatalf("unexpected diagnostics: %q", detail)
+		}
+	}
+}
+
 func TestFailureSourceStopsAtBoundaries(t *testing.T) {
 	inner := New(500, "STORAGE", "err").WithMetadata(map[string]string{"err_stack": "\nread\n\t/src/row.go:12"})
 	outer := New(500, "SERVICE", "err").WithMetadata(map[string]string{"err_stack": "\nservice\n\t/src/service.go:34"})

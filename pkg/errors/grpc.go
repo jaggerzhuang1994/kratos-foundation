@@ -66,19 +66,19 @@ func FromError(err error) *Error {
 		return nil
 	}
 	state := errstatus.Resolve(err)
-	if se := localStatus(state.Local); se != nil {
-		return keepOuterStack(se, err)
-	}
-	gs := state.GRPC
-	if gs == nil {
-		// 聚合错误的 Error 方法可能直接调用空指针子节点。
-		if state.HasTypedNil {
-			return New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
+	se := localStatus(state.Local)
+	if se == nil {
+		switch {
+		case state.GRPC != nil:
+			se, _ = fromGRPCStatus(state.GRPC)
+		case state.HasTypedNil:
+			// 聚合错误的 Error 方法可能直接调用空指针子节点。
+			se = New(errors.UnknownCode, errors.UnknownReason, http.StatusText(http.StatusInternalServerError))
+		default:
+			se = New(errors.UnknownCode, errors.UnknownReason, err.Error())
 		}
-		return keepOuterStack(New(errors.UnknownCode, errors.UnknownReason, err.Error()), err)
 	}
-	restored, _ := fromGRPCStatus(gs)
-	return restored
+	return keepOuterStack(se, err, state.HasTypedNil)
 }
 
 // fromGRPCStatus 同时报告状态是否携带明确的业务错误信息。

@@ -44,10 +44,14 @@ func WithStack(err error) error {
 }
 
 // FromError 通常直接返回内层状态。WithStack 在状态外采集的栈需要随包装链一起保留。
-func keepOuterStack(se *Error, err error) *Error {
+func keepOuterStack(se *Error, err error, hasTypedNil bool) *Error {
 	for outer := err; !errtree.IsNil(outer); outer = errors.Unwrap(outer) {
-		switch outer.(type) {
+		switch e := outer.(type) {
 		case *stackError:
+			if hasTypedNil {
+				// 只展开帧，避免格式化可能包含空指针的聚合错误。
+				return se.WithMetadata(map[string]string{mdErrStackKey: fmt.Sprintf("%+v", e.frames)})
+			}
 			return se.WithCause(err)
 		case errstatus.Structured, interface{ GRPCStatus() *status.Status }:
 			return se
