@@ -29,9 +29,10 @@ Consul 禁用时，工厂保存 Disabled 实例，Registrar/Discovery 解析返�
 | TCP 检查（`http://` 等其他端点，及 `disable_grpc_health_check: true` 时的 gRPC 端点） | 端口可连接 | 是 |
 | TTL 心跳 | 进程定时续报，未按时续报（进程退出或卡死）时 critical；TTL 缺失时重新登记 | 是 |
 
-- **就绪即接流量**：实例在 Consul 中可见与否跟随应用就绪状态，readiness 依赖检查失败等于该实例不再接收任何经服务发现的流量。只把“缺少它整个服务都不可用”的依赖放进 readiness 检查。
+- **就绪与服务发现**。启用默认 gRPC 健康检查时，readiness 依赖检查持续失败会使实例变为 critical，Consul 的健康实例列表随之移除该实例。只把整个服务运行所必需的依赖放进 readiness 检查。
+- **已有客户端的流量**。Kratos v2.9.2 的 HTTP 和 gRPC 客户端仅在解析出可用端点时更新地址列表。如果最后一个健康实例被移除，已有客户端可能继续向上一次发现的地址发送新请求，直到收到新的非空列表或重建客户端。需要确保停流时，应在服务端停止接收新请求，不能仅依赖 Consul 摘除实例。
 - **未就绪不注销**：依赖长时间故障时实例保持登记、只是不可见，恢复后在下一次检查通过时立即重新可见，不需要重启或重新发布。进程退出或卡死仍由心跳与 TCP 检查按 `deregister_critical_service_after` 自动注销。关闭心跳时没有其他检查兜底，gRPC 健康检查也参与自动注销，注销后不会自动重新登记。
-- **防抖与时延**：端点检查连续失败 `failures_before_critical` 次才判定 critical；默认约 10 秒（5s × 2）摘除不可用实例。新登记的检查初始为 critical，首次检查通过（约一个间隔）后才可被发现。TTL 心跳不受 `failures_before_critical` 影响。
+- **防抖与时延**。端点检查连续失败 `failures_before_critical` 次才判定 critical，默认约 10 秒（5s × 2）。该时间不包含客户端更新地址列表的延迟。新登记的检查初始为 critical，首次检查通过（约一个间隔）后才可被发现。TTL 心跳不受 `failures_before_critical` 影响。
 - **前提**：Consul agent 需要能访问注册的 gRPC 端点（与 TCP 检查相同的网络要求）；gRPC 健康服务由业务通过 `server.grpc.custom_health` 或自行注册接管时，Consul 结果取决于业务实现。
 
 SDK 客户端归进程单例所有，配置源与具名实例共同借用。App 停止注册、客户端停止发现监听后，Wire 逆序执行 cleanup；驱动取消残留心跳，保留共享连接。发现 watcher 的 Stop 会取消挂起查询；超时及临时错误按已有退避重试，权限错误停止监听。注册 heartbeat 在 Deregister 时停止，缺失 TTL 检查时重新登记快照。
