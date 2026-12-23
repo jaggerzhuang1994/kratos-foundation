@@ -3,15 +3,38 @@ package validator
 import (
 	"context"
 	stderrors "errors"
+	"reflect"
 	"testing"
 
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/proto/kratos_foundation_pb/config_pb"
+	"google.golang.org/protobuf/proto"
 )
 
 type validatingRequest struct{ err error }
 
 func (r validatingRequest) ValidateAll() error { return r.err }
+
+func TestValidationLogFields(t *testing.T) {
+	_, err := Validator(nil)(nil)(t.Context(), &config_pb.Middleware_Retry{MaxAttempts: proto.Int32(12345)})
+	want := []any{"error.validation_count", 1, "error.field", "MaxAttempts", "error.rule", "inside_range"}
+	if got := foundationerrors.FromError(err).LogFields(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("fields = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		field, reason string
+		fields        []any
+	}{
+		{"Items[private]", "value must be greater than or equal to 123", []any{"field", "Items", "rule", "greater_than_or_equal_to"}},
+		{"unknown", "untrusted match suffix", nil},
+		{"foo\nbar", "custom error", nil},
+	} {
+		got := validationFields([]*foundationerrors.ValidationError{{Field: tc.field, Reason: tc.reason}})
+		if !reflect.DeepEqual(got, append([]any{"validation_count", 1}, tc.fields...)) {
+			t.Fatalf("unexpected fields %v", got)
+		}
+	}
+}
 
 func TestValidatorDisabledReturnsNil(t *testing.T) {
 	disabled := true

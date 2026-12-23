@@ -10,6 +10,7 @@ import (
 	"github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
+	serverlogging "github.com/jaggerzhuang1994/kratos-foundation/v2/internal/middleware/logging"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/env"
 	foundationerrors "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
@@ -43,27 +44,20 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 					}
 					summary = cause
 				}
-				requestLogger(logger, ctx).With(
-					"event", "server.request.failed",
-					"code", int(err.Code),
-					"reason", err.Reason,
+				failureLogger(logger, ctx, err).With(
 					"error", summary,
 					// 完整错误链与堆栈随故障日志输出，不依赖 Debug 级别：线上默认 Info 也要能直接定位。
 					"error.detail", kratoslog.Valuer(func(context.Context) any {
 						return fmt.Sprintf("%+v", err)
 					}),
 				).Error("request failed")
-			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil {
-				rejection := requestLogger(logger, ctx).With(
-					"event", "server.request.failed",
-					"code", int(err.Code),
-					"reason", err.Reason,
-				)
+			} else if cause := foundationerrors.LocalRejectionCause(original, err.Code); cause != nil || len(err.LogFields()) > 0 {
+				rejection := failureLogger(logger, ctx, err)
 				// 解析错误可能包含输入原文，旧错误的格式化还可能展开响应头。
-				if env.ExposeDiagnostics() {
+				if cause != nil && env.ExposeDiagnostics() {
 					rejection = rejection.With("error", cause,
 						"error.detail", kratoslog.Valuer(func(context.Context) any { return err.ErrStack() }))
-				} else {
+				} else if cause != nil {
 					rejection = rejection.With("cause_type", fmt.Sprintf("%T", cause))
 				}
 				rejection.Warn("request failed")
@@ -71,6 +65,15 @@ func normalizeErrors(logger log.Logger) middleware.Middleware {
 			return reply, normalized
 		}
 	}
+}
+
+func failureLogger(logger log.Logger, ctx context.Context, err *foundationerrors.Error) log.Logger {
+	fields := serverlogging.AppendErrorFields(err.LogFields(), err)
+	return requestLogger(logger, ctx).With(
+		"event", "server.request.failed",
+		"code", int(err.Code),
+		"reason", err.Reason,
+	).With(fields...)
 }
 
 // errRequestPanicked 标记由 panic 恢复出的 500，供外层错误边界识别，避免同一次 panic 记录两条故障日志。

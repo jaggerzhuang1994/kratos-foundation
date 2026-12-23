@@ -171,7 +171,7 @@ func accessLog(logger log.Logger, client bool) middleware.Middleware {
 					"msg", "request completed",
 				}
 				if se != nil {
-					fields = appendErrorFields(fields, se)
+					fields = AppendErrorFields(fields, se)
 				}
 				if state.CancellationSource != "" {
 					fields = append(fields, "cancellation.source", state.CancellationSource)
@@ -209,7 +209,8 @@ const (
 	maxMetadataKeyBytes = 64
 )
 
-func appendErrorFields(fields []any, se *foundationerrors.Error) []any {
+// AppendErrorFields 为访问摘要与故障日志附加相同的定位信息，元数据只取键名。
+func AppendErrorFields(fields []any, se *foundationerrors.Error) []any {
 	if se.Metadata["reason_code"] != "" {
 		fields = append(fields, "reason_code", se.ReasonCode())
 	}

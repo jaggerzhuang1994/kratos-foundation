@@ -4,6 +4,9 @@
 
 ## 计划中
 
+- 新增 `errors.WithStack`，可在内部故障首次返回时记录本地栈。5xx 优先显示原因链中更靠近故障的位置。
+- 新增 `(*errors.Error).WithLogFields` 和 `LogFields`。默认 HTTP/gRPC 一元错误日志显示显式声明的本地字段。带字段的本地 4xx 即使无 cause 也会记录 WARN，升级时请关注告警量。protobuf 校验日志可显示首个字段、规则类别和校验错误数。响应协议保持不变。
+
 <!-- changelog:auto:start -->
 ### 提交记录
 

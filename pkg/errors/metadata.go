@@ -2,6 +2,7 @@ package errors
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -70,13 +71,21 @@ func (e *Error) WithErrStack(optionalSkip ...int) *Error {
 // 文件名含 .go 最多 255 字节，行号最多 10 位。只读取首帧，不在后续诊断文本里搜索。
 var firstFrame = regexp.MustCompile(`^\n[^\r\n]+\n\t(?:[^\r\n]*[/\\])?([A-Za-z0-9_.-]{1,252}\.go:[1-9][0-9]{0,9})(?:\n|$)`)
 
-// SourceLocation 返回错误首帧的 Go 文件名和行号，无法识别或来自框架解码的远端栈时返回空串。
-// 兼容旧版结构化错误直接携带的 err_stack，不展开 cause。
+// SourceLocation 返回本地文件名和行号。内部故障优先使用单条原因链上最早的业务栈。
 func (e *Error) SourceLocation() string {
-	if e == nil || e.receivedHTTPStatus || e.receivedGRPCStack {
+	if e == nil || e.receivedHTTPStatus || e.receivedGRPCStack || e.gatewayStatus {
 		return ""
 	}
-	if frame := firstFrame.FindStringSubmatch(e.Metadata[mdErrStackKey]); frame != nil {
+	// 归一化的超时已经丢弃原业务状态，不再从原因链取回那个状态的来源。
+	timeout := e.Code == http.StatusGatewayTimeout && e.Reason == "DEADLINE_EXCEEDED" && errtree.Is(e.cause, context.DeadlineExceeded)
+	if e.Code >= 500 && !timeout {
+		return failureSource(e)
+	}
+	return sourceLine(e.Metadata[mdErrStackKey])
+}
+
+func sourceLine(raw string) string {
+	if frame := firstFrame.FindStringSubmatch(raw); frame != nil {
 		return frame[1]
 	}
 	return ""
@@ -242,6 +251,9 @@ func ErrStack(err error) string {
 	if errtree.IsNil(err) {
 		return ""
 	}
+	if failureSource(err) != "" && errstatus.Resolve(err).Local == nil {
+		return causeDiagnostics(err, "")
+	}
 	return FromError(err).ErrStack()
 }
 
@@ -270,6 +282,9 @@ func HTTPHeaders(err error) http.Header {
 }
 
 func storedStack(err error) string {
+	if captured, ok := err.(*stackError); ok {
+		return fmt.Sprintf("%+v", captured.frames)
+	}
 	if local, ok := err.(errstatus.Structured); ok {
 		return local.GetMetadata()[mdErrStackKey]
 	}

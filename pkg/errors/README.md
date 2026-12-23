@@ -3,6 +3,32 @@
 `errors.go` 定义错误值、通用操作与堆栈处理，`metadata.go` 管理错误附加信息，`grpc.go` 负责 gRPC 状态转换，`validation_error.go` 处理校验错误。
 `errors` 在 Kratos 状态错误之上统一 HTTP 状态、gRPC 状态、业务原因码、公开元数据、参数校验信息和内部错误链。业务代码创建错误，传输边界负责选择如何对外编码。
 
+## 记录本地原因
+
+业务拒绝用稳定的 reason。需要说明哪个字段、哪条规则时，在最终返回的结构化错误上显式声明可记录的摘要。
+
+```go
+return errors.New(422, "INVALID_QUANTITY", "invalid quantity").
+    WithCause(err).
+    WithLogFields("field", "quantity", "rule", "positive_integer")
+```
+
+`WithLogFields` 返回副本。`LogFields()` 返回带 `error.` 前缀的键值副本，供本地错误日志使用。这些值不进入访问摘要、错误文本、公开 Metadata、HTTP 或 gRPC 响应。跨服务排查时，通过 trace ID 到产生错误的服务查看。重新构造业务错误时，内层的私有字段不会自动并入外层。
+
+- 上限 8 个不同的键，重名覆盖。键以小写英文字母开头，只包含小写字母、数字、下划线，最长 48 字节。保留字段、常见凭据键、不完整的键值对及不支持的值会被忽略。
+- 值只接受 Go 内置布尔、整数、有限浮点数和最长 128 字节的有效 UTF-8 字符串。字符串不能包含控制字符、换行分隔符或等号。
+- 调用方负责确认每个值可写入内部日志。不要传入请求正文、个人信息、凭据、SQL、错误原文或任何自由文本。键名过滤不能判定值是否敏感。公开的字段仍由原有协议单独管理。
+
+内部故障在最先拿到底层错误的位置调用 `WithStack`，外层用 `%w` 补充操作，或用业务错误的 `WithCause` 保留原因。
+
+```go
+if err != nil {
+    return fmt.Errorf("load inventory: %w", errors.WithStack(err))
+}
+```
+
+`WithStack(nil)` 返回 nil，已有可识别的本地栈时复用错误。它保留 `errors.Is/As` 链，普通格式不输出调用帧。`%+v` 和服务端 5xx 诊断可展开调用帧。已在故障现场构造并带栈的业务错误可直接返回。仅在请求出口捕获的栈无法还原已经返回的调用。无需给正常的未命中、输入拒绝或透传的远程错误补栈。
+
 ## 创建与包装
 
 ```go
