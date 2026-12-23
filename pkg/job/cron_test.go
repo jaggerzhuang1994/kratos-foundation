@@ -3,13 +3,16 @@ package job
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	fe "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type cronFailure struct {
@@ -152,6 +155,80 @@ func TestCronSchedulerRunsImmediateJobAndUsesConfiguredErrorHandler(t *testing.T
 	}
 }
 
+func TestCronFailureKeepsExecutionSpan(t *testing.T) {
+	obs := newRuntimeObservability(t)
+	const count = 8
+	entered := make(chan struct{}, count)
+	release := make(chan struct{})
+	task := newManagedJob("sync", TaskFunc(func(ctx context.Context) error {
+		sc := trace.SpanContextFromContext(ctx)
+		entered <- struct{}{}
+		<-release
+		return errors.New(sc.SpanID().String())
+	}), []Middleware{tracingMiddleware(newJobTracingProvider(obs.tracingProvider, true))})
+	got := make(chan trace.SpanContext, count)
+	j := cronJob{ctx: withJobName(t.Context(), "sync"), name: "sync", tracing: true, job: task.job,
+		errorHandler: func(ctx context.Context, _ string, err error) {
+			sc := trace.SpanContextFromContext(ctx)
+			if !sc.IsValid() || err.Error() != sc.SpanID().String() {
+				t.Errorf("callback span %v for %v", sc, err)
+			}
+			got <- sc
+		},
+	}
+	var runs sync.WaitGroup
+	for range count {
+		runs.Go(j.Run)
+	}
+	for range count {
+		<-entered
+	}
+	close(release)
+	runs.Wait()
+	close(got)
+	ids := map[trace.TraceID]bool{}
+	for sc := range got {
+		ids[sc.TraceID()] = true
+	}
+	if len(ids) != count {
+		t.Fatalf("got %d execution traces", len(ids))
+	}
+}
+
+func TestCronLocalDiagnostics(t *testing.T) {
+	for _, scenario := range []string{"wrapped", "panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			obs := newRuntimeObservability(t)
+			logger := newCronLog(obs.logger, managerOptions{LoggingEnabled: true})
+			scheduler := newCron(logger, managerOptions{}, newScheduleParser(logger), newCronLogger(logger)).(*cron_)
+			task := newManagedJob("sync", TaskFunc(func(context.Context) error {
+				if scenario == "panic" {
+					panic("private-marker")
+				}
+				return fmt.Errorf("adapter: %w", fe.New(500, "WRITE_FAILED", "private-marker").
+					WithCause(fe.WithStack(errors.New("private-marker"))).WithLogFields("stage", "write", "token", "private-marker"))
+			}), []Middleware{tracingMiddleware(newJobTracingProvider(obs.tracingProvider, true))})
+			j := cronJob{ctx: withJobName(t.Context(), "sync"), name: "sync", tracing: true, job: task.job, errorHandler: scheduler.errorHandler}
+			j.Run()
+			spans := obs.spans.GetSpans()
+			if len(spans) != 1 || strings.Contains(fmt.Sprint(spans), "private-marker") {
+				t.Fatal("unexpected execution spans", spans)
+			}
+			raw, err := os.ReadFile(obs.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logs := string(raw)
+			if strings.Count(logs, "event=job.failed") != 1 || strings.Contains(logs, "private-marker") || strings.Contains(strings.TrimSpace(logs), "\n") || !strings.Contains(logs, "TestCronLocalDiagnostics.func") {
+				t.Fatal(logs)
+			}
+			if !strings.Contains(logs, "error.source=cron_test.go:") || (scenario == "wrapped" && !strings.Contains(logs, "error.stage=write")) {
+				t.Fatal(logs)
+			}
+		})
+	}
+}
+
 func TestCronSchedulerDefaultErrorHandlerLogsJobFailure(t *testing.T) {
 	logger, logPath := testFileFoundationLogger(t)
 	cronLog := newCronLog(logger, managerOptions{LoggingEnabled: true})
@@ -175,7 +252,10 @@ func TestCronSchedulerDefaultErrorHandlerLogsJobFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := string(written)
-	for _, fragment := range []string{"event=job.failed", "msg=job failed", "job=cleanup", "cleanup failed"} {
+	if strings.Contains(logs, "cleanup failed") {
+		t.Fatal("raw error in cron log")
+	}
+	for _, fragment := range []string{"event=job.failed", "msg=job failed", "job=cleanup", "error=execution_error", "cause_type="} {
 		if !strings.Contains(logs, fragment) {
 			t.Errorf("default cron error log lacks %q: %s", fragment, logs)
 		}

@@ -27,7 +27,7 @@ Redis 的 redis_connection 标签保留配置连接身份，区分多个 client 
 
 Job 任务名标签为 `job_name`。v2.10.1 及以前用的是 `job`，与 Prometheus 目标 job 冲突，`honor_labels: false` 抓取后成为 `exported_job`；现已不再上报。面板与规则统一用 `job_name`，旧版本应用的任务名在面板上显示为空（FoundationJobFailure 用 `label_replace` 从 `exported_job` 补齐）。不要改成 honor_labels=true 迁就图表，否则可能破坏目标身份。
 
-低频结果的计数器在启动时按已知标签组合写入 0：Queue Worker / Kafka ConsumerRuntime 启动时初始化运行时故障、重试和失败归档（Kafka 为配置了死信时的死信投递）结果；Job Manager 构造时初始化每个任务的 `job_runs_total{status="success|failure"}` 与 `job_running`。面板据此区分“没接入”（无序列）和“没发生”（0）。顶层 operation 筛选只影响 Server 和 Client；其他组件按自己的操作维度展示。
+低频结果的计数器在启动时按已知标签组合写入 0：Queue Worker / Kafka ConsumerRuntime 启动时初始化运行时故障、重试和失败归档（Kafka 为配置了死信时的死信投递）结果；Job Manager 构造时初始化每个任务的 `job_runs_total{status="success|failure|stopped"}` 与 `job_running`。面板据此区分“没接入”（无序列）和“没发生”（0）。顶层 operation 筛选只影响 Server 和 Client；其他组件按自己的操作维度展示。
 
 ## 展示方式与口径
 
@@ -42,7 +42,7 @@ Job 任务名标签为 `job_name`。v2.10.1 及以前用的是 `job`，与 Prome
 - Queue 的 consumer_messages 是一次领取完成状态处理的结果，retry 表示安排后续持久重试，storage_error 表示状态落库失败；再次领取会再次计数，不是去重消息数或跨领取的最终业务结果。消息耗时包含本次执行、状态落库和同步失败通知，不包含持久化重试等待。attempt 耗时包含准入判断、处理器选择、解码/校验和实际 Handler；超限或缺处理器时也可能记录而未调用 Handler，排除状态落库。两种 P95 并排对照；停止取消可能在状态处理前退出而不记录消息结果/耗时。
 - Kafka 消息耗时包含本进程 Handler 重试、退避等待和死信处理，与单次 Handler 尝试 P95 并排；不包含消息拉取或位点提交，Handler 成功不能证明提交成功。生产计数按消息、耗时按调用；当前批量失败可能将整批记为失败，不是精确的 Broker 确认失败消息数。Queue failed_tasks 的 success 表示归档成功，Kafka dead_letters 的 success 表示死信投递成功；均不是任务处理成功或积压。
 - Queue 组件页保留观察器视角：同一 Store 的 Pod 快照不能相加；统计成功与年龄可用性用状态时间线区分成功、失败/未知和缺失。队列与 Kafka 详情的共享库存区按逻辑 Store/队列查看全局库存。同名队列须指向同一 Store，不同 Store 使用不同逻辑名称；Redis ready 候选超过 1000 时年龄未知，不能解释为零等待。
-- Job running/pending 使用阶梯图；完成、跳过和失败用所选窗口 `increase` 表，适合低频任务，结果可能非整数。disabled/already_running/pending_full/stopping 不进入 Handler，不属于执行失败。当前执行取消归入 failure，Daemon 返回 nil 归入 success；success 不能证明守护任务仍运行。最后成功时间尚无专门 Gauge。
+- Job running/pending 使用阶梯图；完成、跳过和失败用所选窗口 `increase` 表，适合低频任务，结果可能非整数。disabled/already_running/pending_full/stopping 不进入 Handler，不属于执行失败。协作停机单列为 stopped，任务超时、丢锁与混合业务错误归入 failure，Daemon 返回 nil 归入 success；success 不能证明守护任务仍运行。最后成功时间尚无专门 Gauge。
 - Lock 获取耗时包含底层等待与重试，TryLock contended 是正常竞争；timeout 无法单独区分竞争与 Redis 超时。持有时长仅在成功 Unlock 返回时采样，不覆盖过期、释放失败或进程崩溃，不能生成可信的当前持有数量。
 - OSS Reader 字节按实际消费记录，预读/重放重复计数，不是物理网络流量；Get 完整流结果需 Close 后才产生。
 - Runtime 将 RSS、Go Sys、Heap Alloc 组合，并单列堆/栈/GC 明细；这些值有重叠，不能直接相加。GC 频率与估计 CPU 用各自单位，平均 STW 只由 Summary sum/count 计算。FD 打开/上限与逐进程最忙利用率并排；无平台指标或上限时不补零。VMS 是虚拟地址空间，不是物理内存。

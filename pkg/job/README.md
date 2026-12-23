@@ -116,7 +116,7 @@ flowchart TD
 
 `WithDelayOverflowHandler(func(context.Context, job.DelayOverflow) error)` 可注入满额通知，事件含 Name、Policy、MaxPendingRuns。回调在锁外同步调用，不占执行名额；可能并发发生，业务负责并发安全、超时和去重。回调成功仍跳过本轮，错误或 panic 转换结果交给 Cron ErrorHandler；框架不重试。配置热更新不替换此回调。
 
-启用 Job 指标时，准入 gate 额外暴露以下低基数指标：`job_triggers_skipped_total{job_name,reason}` 统计 `disabled`、`already_running`、`pending_full`、`stopping`（停机排空期间到达）等未准入触发；`job_pending{job_name}` 表示 Delay 策略当前等待数量；`job_wait_duration_seconds{job_name,result}` 在等待结束时按 `admitted` 或 `canceled` 记录耗时。它们不等同于任务执行失败，只有真正进入 Handler 的调用才计入 `job_runs_total`、`job_duration_seconds` 和 `job_running`。Manager 构造时为每个已注册任务写入 `job_runs_total{status="success|failure"}` 与 `job_running` 的 0 值，面板能区分“没接入”和“没发生”，`increase(...) > 0` 告警也不会漏掉第一次失败。
+启用 Job 指标时，准入 gate 额外暴露以下低基数指标：`job_triggers_skipped_total{job_name,reason}` 统计 `disabled`、`already_running`、`pending_full`、`stopping`（停机排空期间到达）等未准入触发；`job_pending{job_name}` 表示 Delay 策略当前等待数量；`job_wait_duration_seconds{job_name,result}` 在等待结束时按 `admitted` 或 `canceled` 记录耗时。它们不等同于任务执行失败，只有真正进入 Handler 的调用才计入 `job_runs_total`、`job_duration_seconds` 和 `job_running`。Manager 构造时为每个已注册任务写入 `job_runs_total{status="success|failure|stopped"}` 与 `job_running` 的 0 值，面板能区分“没接入”和“没发生”，`increase(...) > 0` 告警也不会漏掉第一次失败。
 
 任务名标签为 `job_name`。v2.10.1 及以前用的是 `job`，与 Prometheus 采集任务标签冲突，抓取后被改名为 `exported_job`；现已不再上报，查询请改用 `job_name`。
 
@@ -242,6 +242,24 @@ spec.Job().RegisterCron("settle", "@every 1m", task,
 
 参见[核心组件集成用例](../../test/README.md#扩展模块与常见边界)。根目录 `make test-components` 运行自包含组合；`make test-components-external` 创建隔离 Docker 服务，验证真实 Kafka、Redis 和锁等功能。具体场景、所有权及适用边界见用例说明。
 
+## 失败定位与停机
+
+启用任务追踪时，Cron 进入执行链后会为本次运行保留 trace ID 与 span ID。最终失败回调在退出执行链后收到带有同一组 ID 的 Context，此时执行 span 已结束。并发触发互不共享这些 ID。未准入、未进入追踪中间件或显式关闭任务追踪时不额外生成执行 ID。
+
+默认 Cron 失败日志 `job.failed` 的 `error` 取值为 `execution_error`、`timeout`、`lock_lost` 或 `panic`。处理器应在首次取得内部错误时调用 [errors.WithStack](../errors/README.md)，上层用 `%w` 或 `WithCause` 保留错误链。需要业务上下文时，仅通过 `WithLogFields` 指定安全摘要。
+
+```go
+if err := repo.Save(ctx, item); err != nil {
+    return errors.New(500, "SAVE_FAILED", "save failed").
+        WithCause(errors.WithStack(err)).
+        WithLogFields("stage", "persist")
+}
+```
+
+这里的 `errors` 指 Foundation 的 `pkg/errors`。本地失败日志会记录 `code`、`error_reason`、`error.stage`、底层类型、`error.source` 和已捕获的 `stack`。普通错误没有业务栈时无法事后还原。panic 记录恢复时的代码帧。默认 Cron 日志和 Job span 不展开业务错误原文、panic 值或请求数据。自定义 ErrorHandler 仍收到实际错误并负责安全记录。Once 的错误聚合与 Daemon 的退出处理保持原有语义。
+
+执行日志的 `result`、span 属性 `job.result`、次数与耗时的 `status` 使用一致分类。返回 nil 为 `success`。运行上下文被取消且返回的错误仅来自这次取消时为 `stopped`，没有失败回调或异常事件，span 状态为 Unset。任务自身超时、执行期间丢锁、取消同时返回业务失败以及 panic 均为 `failure`。告警请明确匹配 `status="failure"`。
+
 高频成功默认通过指标统计，按需开启模块 Debug 查看逐次执行。任务中间件在每次实际执行前记录 `DEBUG event=job.execution.started`，并在退出时始终记录一次 `DEBUG event=job.execution.finished`，携带 `result=success|failure|stopped` 和 `duration`。失败详情与 panic 堆栈仍只交给最终 ErrorHandler，避免同一错误重复记录；默认处理器携带 Context 记录一次最终错误，自定义 `WithErrorHandler` 时由业务负责最终错误日志。
 
 ```mermaid
@@ -264,7 +282,7 @@ flowchart TD
 
 Cron 的进入顺序为：recovery → 并发控制 → tracing → metrics → logging → 按注册顺序的业务中间件 → Task；返回及 defer 按相反顺序执行。Once、Daemon 使用同一顺序，但没有并发控制。关闭观测只移除对应观测层，recovery 始终位于整个执行链最外层，且只组装一次。
 
-观测层进入时将结果初始化为 panic 失败标记，只有下层正常返回才用返回值覆盖。因此 panic 展开期间不会按 nil error 记录成功，运行指标会归还、span 会以失败状态结束。最外层 recovery 统一将 panic 转为携带原始内容与堆栈的错误，交给既有结果处理边界。业务 panic 的 trace 使用通用 `job execution panicked` 描述，详细错误由最终 ErrorHandler 接收。
+观测层进入时将结果初始化为 panic 失败标记，只有下层正常返回才用返回值覆盖。因此 panic 展开期间不会按 nil error 记录成功，运行指标会归还、span 会以失败状态结束。最外层 recovery 统一将 panic 转为携带原始内容与堆栈的错误，交给既有结果处理边界。业务 panic 的 trace 使用固定的 `panic` 分类，详细错误由最终 ErrorHandler 接收。
 
 观测实现自身 panic 时只能保证返回错误，不能保证该实现已中断的指标或 span 完整。构造中间件时、最终 ErrorHandler 内及 Task 自建 goroutine 中的 panic 不在这条执行链的保护范围内。
 

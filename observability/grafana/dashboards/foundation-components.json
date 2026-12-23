@@ -2529,7 +2529,7 @@
             "w": 24,
             "h": 9
           },
-          "description": "所选窗口increase估算完成与跳过次数，可能非整数；未运行的任务不补零。status=success/failure；现有实现把执行中context取消记为failure，Daemon返回nil记为success，success不能证明守护任务仍在运行。disabled/already_running/pending_full是未进入Handler的跳过。任务名标签为job_name，v2.10.1及以前的应用只有job_name，任务名显示为空。",
+          "description": "所选窗口increase估算完成与跳过次数，可能非整数；未运行的任务不补零。status=success/failure/stopped。协作停机计入stopped，Daemon返回nil记为success，success不能证明守护任务仍在运行。disabled/already_running/pending_full是未进入Handler的跳过。任务名标签为job_name，v2.10.1及以前的应用只有job_name，任务名显示为空。",
           "targets": [
             {
               "refId": "A",
@@ -2726,7 +2726,7 @@
             "w": 12,
             "h": 9
           },
-          "description": "所选窗口increase估算执行失败次数；context取消当前也归入failure。用于从低频事件中筛出失败任务，不使用每秒速率作为唯一判断。",
+          "description": "所选窗口increase估算执行失败次数；协作停机的stopped不计入失败。用于从低频事件中筛出失败任务，不使用每秒速率作为唯一判断。",
           "targets": [
             {
               "refId": "A",

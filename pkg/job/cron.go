@@ -6,8 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"github.com/robfig/cron/v3"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // cronScheduler 只由 Manager 持有，避免出现第二套调度生命周期。
@@ -42,6 +44,8 @@ type cron_ struct {
 	log moduleLog
 	// cron 底层周期调度器，由控制循环协调注册变更。
 	cron *cron.Cron
+	// tracing 启用时为每次触发单独关联执行 span。
+	tracing bool
 	// errorHandler 任务最终失败回调，可能被并发调用。
 	errorHandler func(context.Context, string, error)
 }
@@ -63,12 +67,13 @@ func newCron(
 	errorHandler := options.ErrorHandler
 	if errorHandler == nil {
 		errorHandler = func(ctx context.Context, name string, err error) {
-			log.WithContext(ctx).
-				With("event", "job.failed", "job", name, "error", err).
+			log.WithContext(ctx).With("event", "job.failed", "job", name, "error", jobFailure(err)).
+				With(observability.TaskErrorFields(err)...).
 				Error("job failed")
 		}
 	}
 	return &cron_{
+		tracing: options.TracingEnabled,
 		desired: make(map[string]*cronRegistration), wake: make(chan struct{}, 1), stopCh: make(chan struct{}), done: make(chan struct{}),
 		log:          log,
 		cron:         cron.New(opt...),
@@ -90,7 +95,7 @@ func (c *cron_) schedule(ctx context.Context, name string, job Task, schedule sc
 	ctx = log.WithKv(withJobName(ctx, name), "job", name)
 	c.mu.Lock()
 	if !c.stopped {
-		c.desired[name] = &cronRegistration{job: &cronJob{ctx: ctx, name: name, job: job, errorHandler: c.errorHandler}, schedule: schedule}
+		c.desired[name] = &cronRegistration{job: &cronJob{ctx: ctx, name: name, job: job, tracing: c.tracing, errorHandler: c.errorHandler}, schedule: schedule}
 	}
 	c.mu.Unlock()
 	c.notify()
@@ -187,15 +192,29 @@ type cronJob struct {
 	name string
 	// job 包含中间件的可执行任务。
 	job Task
+	// tracing 关闭时保留原调度上下文。
+	tracing bool
 	// errorHandler 非正常取消错误的统一处理回调。
 	errorHandler func(context.Context, string, error)
 }
 
+type executionSpanKey struct{}
+
 // Run 执行一次周期任务，并把非正常取消错误交给统一错误处理器。
 func (j *cronJob) Run() {
-	if err := j.job.Run(j.ctx); err != nil &&
+	// 每次触发独占一份关联信息。准入、锁和恢复中间件退出后才执行回调。
+	var sc trace.SpanContext
+	ctx := j.ctx
+	if j.tracing {
+		ctx = context.WithValue(ctx, executionSpanKey{}, &sc)
+	}
+	if err := j.job.Run(ctx); err != nil &&
 		!stoppedByContext(j.ctx, err) {
-		j.errorHandler(j.ctx, j.name, err)
+		ctx = j.ctx
+		if sc.IsValid() {
+			ctx = trace.ContextWithSpanContext(ctx, sc)
+		}
+		j.errorHandler(ctx, j.name, err)
 	}
 }
 

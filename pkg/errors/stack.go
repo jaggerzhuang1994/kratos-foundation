@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errstatus"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/errtree"
@@ -19,6 +20,35 @@ type stackError struct {
 }
 
 func (e *stackError) Unwrap() error { return e.error }
+
+// LocalStack 供任务边界单独读取代码帧，避免用 %+v 同时展开业务错误原文。
+func (e *stackError) LocalStack() errtree.LocalStack {
+	// 单行输出，文件日志按行采集时事件名、追踪 ID 和栈仍在同一条记录。
+	frames := runtime.CallersFrames(*e.frames)
+	var text strings.Builder
+	var source string
+	afterPanic := false
+	for {
+		frame, more := frames.Next()
+		location := filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+		// recover 内采集时，越过恢复函数和运行时帧定位触发 panic 的调用点。
+		if frame.Function == "runtime.gopanic" {
+			afterPanic = true
+		}
+		if source == "" || (afterPanic && !strings.HasPrefix(frame.Function, "runtime.")) {
+			source = location
+			afterPanic = false
+		}
+		if text.Len() != 0 {
+			text.WriteString(" <- ")
+		}
+		text.WriteString(frame.Function + " " + location)
+		if !more {
+			break
+		}
+	}
+	return errtree.LocalStack{Source: source, Frames: text.String()}
+}
 
 func (e *stackError) Format(s fmt.State, verb rune) {
 	if verb == 'q' {

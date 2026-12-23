@@ -2383,7 +2383,7 @@
             "w": 12,
             "h": 8
           },
-          "description": "应用运行时处理指标，不是 Broker/Store 积压或 Kafka consumer group lag；一次消息可包含多次尝试。运行时失败、最终处理结果、失败归档结果分别统计。",
+          "description": "按尝试结果统计速率。一条任务可能多次尝试。success 表示成功，error 表示失败，stopped 表示停机中止。",
           "targets": [
             {
               "refId": "A",

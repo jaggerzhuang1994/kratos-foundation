@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	foundationmetrics "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/metrics"
@@ -113,7 +114,7 @@ func (provider *jobMetricsProvider) initJob(ctx context.Context, name string) {
 	if provider.disabled {
 		return
 	}
-	for _, status := range []string{"success", "failure"} {
+	for _, status := range []string{"success", "failure", "stopped"} {
 		provider.jobRunsTotal.Add(ctx, 0, jobAttributes(name, attribute.String(metricLabelStatus, status)))
 	}
 	provider.jobRunning.Add(ctx, 0, jobAttributes(name))
@@ -159,10 +160,7 @@ func (provider *jobMetricsProvider) reportDone(ctx context.Context, err error, d
 	if name == "" {
 		return
 	}
-	status := "success"
-	if err != nil {
-		status = "failure"
-	}
+	status := executionResult(ctx, err)
 	attributes := jobAttributes(name, attribute.String(metricLabelStatus, status))
 	provider.jobRunsTotal.Add(ctx, 1, attributes)
 	provider.jobDurationSeconds.Record(ctx, duration.Seconds(), attributes)
@@ -171,7 +169,7 @@ func (provider *jobMetricsProvider) reportDone(ctx context.Context, err error, d
 
 type jobTracing interface {
 	recordStart(context.Context) (context.Context, trace.Span)
-	recordEnd(trace.Span, error)
+	recordEnd(context.Context, trace.Span, error)
 }
 
 type jobTracingProvider struct {
@@ -199,11 +197,18 @@ func (provider *jobTracingProvider) recordStart(ctx context.Context) (context.Co
 	)
 }
 
-func (*jobTracingProvider) recordEnd(span trace.Span, err error) {
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-	} else {
+func (*jobTracingProvider) recordEnd(ctx context.Context, span trace.Span, err error) {
+	result := executionResult(ctx, err)
+	span.SetAttributes(attribute.String("job.result", result))
+	switch result {
+	case "failure":
+		if errors.Is(context.Cause(ctx), errClusterLockLost) {
+			err = errClusterLockLost
+		}
+		reason := jobFailure(err)
+		span.RecordError(errors.New(reason))
+		span.SetStatus(codes.Error, reason)
+	case "success":
 		span.SetStatus(codes.Ok, "OK")
 	}
 	span.End()

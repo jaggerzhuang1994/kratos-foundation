@@ -15,6 +15,7 @@ import (
 	kratoslog "github.com/go-kratos/kratos/v2/log"
 	kratostracing "github.com/go-kratos/kratos/v2/middleware/tracing"
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/testlog"
+	fe "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/errors"
 	foundationlog "github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/log"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -144,7 +145,13 @@ func TestExecutionTimeoutAndCancellation(t *testing.T) {
 		if !strings.Contains(logs, "resultstopped") || !strings.Contains(logs, "duration") {
 			t.Fatalf("canceled lifecycle log: %s", logs)
 		}
-		assertAttemptException(t, exporter, "stopped")
+		for _, span := range exporter.GetSpans() {
+			for _, event := range span.Events {
+				if event.Name == "exception" {
+					t.Fatalf("shutdown reported an exception: %v", event)
+				}
+			}
+		}
 		if err = worker.execute(context.Background(), &Reservation{}, time.Now()); err == nil {
 			t.Fatal("accepted invalid reservation")
 		}
@@ -160,7 +167,9 @@ func TestExecutionStorageFailureAndBackoff(t *testing.T) {
 		}
 		return failure
 	}}
-	w, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail"}, store, map[string]taskHandler{"x": func(context.Context, *Task) error { return errors.New("retry") }}, obs)
+	w, err := newWorker[*Task](workerConfig{Name: "test", Queue: "mail"}, store, map[string]taskHandler{"x": func(context.Context, *Task) error {
+		return fe.New(500, "WRITE_FAILED", "private-marker").WithLogFields("stage", "persist")
+	}}, obs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +179,9 @@ func TestExecutionStorageFailureAndBackoff(t *testing.T) {
 	logs := strings.Join(obs.Logger.(*testLog).events, "\n")
 	if !strings.Contains(logs, "resultstorage_error") || !strings.Contains(logs, "duration") {
 		t.Fatalf("storage failure lifecycle log: %s", logs)
+	}
+	if !strings.Contains(logs, "queue.task.handler_failed") || !strings.Contains(logs, "error.stagepersist") || strings.Contains(logs, "queue.task.retry_scheduled") || strings.Contains(logs, "private-marker") {
+		t.Fatal(logs)
 	}
 }
 
@@ -326,6 +338,74 @@ func TestExecutionRecordsErrorDetail(t *testing.T) {
 	ok := &Reservation{Task: &Task{ID: "id", MessageVersion: "string.v1", Payload: []byte(`"ok"`)}, Token: "token", Attempts: 1}
 	if err = q.execute(context.Background(), ok, time.Now()); err != nil || len(store.released)+len(store.failed) != 3 {
 		t.Fatalf("success touched the error record: %v", err)
+	}
+}
+
+func TestHandlerDiagnosticsStayLocal(t *testing.T) {
+	for _, scenario := range []string{"retry", "permanent", "panic", "shutdown-failure", "shutdown-panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			obs, spans := testObservability(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopping := strings.HasPrefix(scenario, "shutdown")
+			panicked := strings.HasSuffix(scenario, "panic")
+			released := false
+			store := &recorderStub{storeStub: &storeStub{release: func(context.Context, *Reservation, time.Time) error { released = true; return nil }}}
+			handler := func(ctx context.Context, _ *Task) error {
+				if stopping {
+					cancel()
+				}
+				if panicked {
+					panic("private-marker")
+				}
+				err := fe.New(500, "WRITE_FAILED", "unavailable").WithCause(fe.WithStack(errors.New("private-marker"))).WithLogFields("stage", "callback-stage", "auth", "private-marker")
+				if stopping {
+					return errors.Join(ctx.Err(), err)
+				}
+				if scenario == "permanent" {
+					return Permanent(err)
+				}
+				return err
+			}
+			w, err := newWorker[*Task](workerConfig{Name: "worker", Queue: "callbacks"}, store, map[string]taskHandler{"v1": handler}, obs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &Reservation{Task: &Task{ID: "id", MessageVersion: "v1"}, Token: "t", Attempts: 1}
+			if err = w.execute(ctx, r, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			logs := strings.Join(obs.Logger.(*testLog).events, "\n")
+			trace := fmt.Sprint(spans.GetSpans())
+			if strings.Contains(logs+trace, "private-marker") || strings.Contains(trace, "callback-stage") || strings.Contains(trace, "error.stage") {
+				t.Fatal(logs, trace)
+			}
+			if panicked {
+				if strings.Count(logs, "queue.task.panic.recovered") != 1 || strings.Count(logs, "stackgithub.com/") != 1 || !strings.Contains(logs, "TestHandlerDiagnosticsStayLocal.func") {
+					t.Fatal(logs)
+				}
+				assertAttemptException(t, spans, "panic")
+			} else if !stopping {
+				for _, want := range []string{"error.stagecallback-stage", "error.sourceworker_execution_test.go:", "WRITE_FAILED", "TestHandlerDiagnosticsStayLocal.func"} {
+					if !strings.Contains(logs, want) {
+						t.Fatal(want, logs)
+					}
+				}
+			}
+			records := append(store.failed, store.released...)
+			if stopping {
+				if !released || len(records) != 0 || strings.Contains(logs, "resultstopped") {
+					t.Fatal(logs, records)
+				}
+				if !panicked {
+					assertAttemptException(t, spans, "handler_error")
+				}
+				return
+			}
+			if len(records) != 1 || strings.Contains(records[0].Message, "callback-stage") || strings.Contains(records[0].Message, "private-marker") != panicked {
+				t.Fatal(records)
+			}
+		})
 	}
 }
 

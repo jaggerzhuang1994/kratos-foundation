@@ -245,6 +245,7 @@ def component_fixture_tests(components):
     for result, step in [('hit', 48), ('miss', 12), ('error', 60)]:
         add('business_cache_lookups_total', dict(main, cache_name='users', result=result), f'0+{step}x10')
     add('job_runs_total', dict(main, job='scrape-target', job_name='sync-users', status='success'), '0+60x10')
+    add('job_runs_total', dict(main, job='scrape-target', job_name='sync-users', status='stopped'), '0+1x10')
     for result, step in [('success', 45), ('contended', 15)]:
         add('lock_operations_total', dict(main, lock_name='leader', operation='try_lock', result=result), f'0+{step}x10')
     add('oss_requests_total', dict(main, bucket='assets', operation='get', result='success'), '0+60x10')
@@ -283,7 +284,6 @@ def component_fixture_tests(components):
                  (39, {'redis_connection': 'primary', 'pool_name': 'default', 'type': 'command'}, 95),
                  (40, {'redis_connection': 'primary', 'pool_name': 'default'}, .002),
                  (43, {'cache_name': 'users'}, .8),
-                 (70, {'job_name': 'sync-users', 'status': 'success', 'event': '完成'}, 600),
                  (75, {'lock_name': 'leader', 'operation': 'lock'}, .95),
                  (76, {'lock_name': 'leader'}, .25),
                  (79, {'bucket': 'assets', 'operation': 'get', 'result': 'success'}, 1),
@@ -294,6 +294,10 @@ def component_fixture_tests(components):
                  (112, {'operation': '/ws'}, 3),
                  (113, {'operation': '/ws', 'close_reason': 'client_closed'}, 1),
                  (116, {'operation': '/ws', 'result': 'ok'}, .95)]
+        checks.append(fixture_check(components, 70, [
+            (dict(identity, job_name='sync-users', status='success', event='完成'), 600),
+            (dict(identity, job_name='sync-users', status='stopped', event='完成'), 10),
+        ], view, namespace='one', app='api'))
         for panel, labels, value in cases:
             checks.append(fixture_check(components, panel, [(dict(identity, **labels), value)], view, namespace='one', app='api'))
     redis_panel = next(p for p in panels(components) if p['id'] == 39)
@@ -698,6 +702,10 @@ def messaging_fixture_tests(messaging):
                           input_series('queue_consumer_failed_tasks_total', dict(queue, queue_result='success'), '0+3x10'),
                           input_series('up', {'foundation_kafka': 'true', 'kafka_cluster': 'primary', 'instance': 'exporter-a'}, '1+0x10')]
     checks = [fixture_check(messaging, panel, [({}, value)]) for panel, value in [(420, 1), (423, .25), (424, .1), (425, .1)]]
+    series.append(input_series('kube_pod_info', dict(namespace='one', pod='worker-0', node='node-a', pod_ip='10.0.0.1'), '1+0x10'))
+    series.append(input_series('queue_consumer_attempts_total', dict(queue, queue_result='stopped'), '0+60x10'))
+    checks.append(fixture_check(messaging, 55, [(dict(namespace='one', app='worker', view_pod='worker-0',
+                                                     queue_destination='emails', queue_consumer='mailer', queue_result='stopped'), 1)]))
     # 未接入 kafka-exporter、未注册 RegisterStats：Lag 与年龄为空；有消费但没有死信时为 0，而不是“无消费者”。
     unconnected = [fixture_check(messaging, panel, []) for panel in [420, 421, 422]] + [fixture_check(messaging, 425, [({}, 0)])]
     return [{'interval': '1m', 'input_series': series, 'promql_expr_test': checks},

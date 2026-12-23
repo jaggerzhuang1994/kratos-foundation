@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/internal/observability"
@@ -51,19 +52,22 @@ func (t *Telemetry) RecordMessage(
 	t.metrics.ConsumerDuration.Record(ctx, duration.Seconds(), attributes)
 }
 
+// RecordAttempt 记录本次尝试。cause 仅传框架分类，空串表示成功。
 func (t *Telemetry) RecordAttempt(
 	ctx context.Context,
 	span trace.Span,
 	destination string,
 	consumer string,
 	attempt int,
-	err error,
+	cause string,
 	duration time.Duration,
 ) {
 	result := "success"
-	if err != nil {
+	if cause == "stopped" {
+		result = "stopped"
+	} else if cause != "" {
 		result = "error"
-		span.RecordError(err)
+		span.RecordError(errors.New(cause))
 	}
 	attributes := consumerMetricAttributes(destination, consumer, result)
 	t.metrics.Attempts.Add(ctx, 1, attributes)

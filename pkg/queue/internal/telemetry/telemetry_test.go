@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -89,8 +88,9 @@ func findTelemetryMetricSample(
 func TestTelemetryRecordsAttemptOutcomesAndFinalClassifications(t *testing.T) {
 	telemetry, exporter, metricProvider := newTelemetryForTest(t)
 	ctx, span := telemetry.Tracer().Start(context.Background(), "consume")
-	telemetry.RecordAttempt(ctx, span, "orders", "worker", 1, nil, time.Second)
-	telemetry.RecordAttempt(ctx, span, "orders", "worker", 2, errors.New("retry"), 2*time.Second)
+	telemetry.RecordAttempt(ctx, span, "orders", "worker", 1, "", time.Second)
+	telemetry.RecordAttempt(ctx, span, "orders", "worker", 2, "retry", 2*time.Second)
+	telemetry.RecordAttempt(ctx, span, "orders", "worker", 3, "stopped", time.Second)
 	telemetry.RecordFinalClassification(span, "permanent", 2)
 	telemetry.RecordFinalClassification(span, "unsupported", 2)
 	span.End()
@@ -105,10 +105,10 @@ func TestTelemetryRecordsAttemptOutcomesAndFinalClassifications(t *testing.T) {
 			queueEvents = append(queueEvents, event.Name)
 		}
 	}
-	if len(queueEvents) != 3 || queueEvents[0] != "queue.consume.attempt" || queueEvents[1] != "queue.consume.attempt" || queueEvents[2] != "queue.consume.permanent" {
-		t.Fatalf("queue event names = %#v, want two attempts and permanent classification", queueEvents)
+	if len(queueEvents) != 4 || queueEvents[0] != "queue.consume.attempt" || queueEvents[1] != "queue.consume.attempt" || queueEvents[2] != "queue.consume.attempt" || queueEvents[3] != "queue.consume.permanent" {
+		t.Fatalf("queue event names = %#v, want three attempts and permanent classification", queueEvents)
 	}
-	for _, result := range []string{"success", "error"} {
+	for _, result := range []string{"success", "error", "stopped"} {
 		labels := map[string]string{
 			"queue_destination": "orders",
 			"queue_consumer":    "worker",

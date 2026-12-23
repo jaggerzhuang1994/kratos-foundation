@@ -97,6 +97,10 @@ func TestWithStackPreservesChainAndLocation(t *testing.T) {
 	}
 	root := &json.SyntaxError{}
 	captured := captureStorageFailure(root)
+	local := captured.(*stackError).LocalStack()
+	if !strings.HasPrefix(local.Source, "diagnostics_test.go:") || !strings.Contains(local.Frames, "captureStorageFailure") || strings.ContainsAny(local.Frames, "\r\n") {
+		t.Fatalf("local stack = %+v", local)
+	}
 	middle := fmt.Errorf("query: %w", captured)
 	var target *json.SyntaxError
 	if WithStack(middle) != middle || !stderrors.Is(middle, root) || !stderrors.As(middle, &target) || target != root {
