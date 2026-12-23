@@ -1,5 +1,14 @@
-# 与 test/observability/compose.yaml 合并；相对路径以该基础文件（test/observability）目录为准。
+name: foundation-components
 services:
+  app:
+    build:
+      context: ../..
+      dockerfile: test/components/minimal.Dockerfile
+    environment:
+      APP_ENV: local
+      LOG_FILE_ENABLE: "false"
+    ports: ["127.0.0.1:18000:8000", "127.0.0.1:19001:9001"]
+    stop_grace_period: 40s
   components:
     build:
       context: ../..
@@ -8,7 +17,7 @@ services:
       APP_ENV: local
       LOG_FILE_ENABLE: "false"
     volumes:
-      - ../components/.runtime:/app/configs:ro
+      - ./.runtime:/app/configs:ro
     ports: ["127.0.0.1:18010:8000", "127.0.0.1:19011:9001"]
     stop_grace_period: 40s
     depends_on:
@@ -62,12 +71,12 @@ services:
   oss-emulator:
     image: python:3.13-alpine
     command: [python3, /demo/oss-emulator.py]
-    volumes: ["../components/oss-emulator.py:/demo/oss-emulator.py:ro"]
+    volumes: ["./oss-emulator.py:/demo/oss-emulator.py:ro"]
     networks:
       default:
         aliases: [assets-emulated.oss-emulator]
   prometheus:
+    image: prom/prometheus:v3.5.5
     volumes:
-      - ../components/targets.json:/etc/prometheus/components-targets.json:ro
-      - ../components/health-targets.json:/etc/prometheus/components-health-targets.json:ro
-      - ../components/kafka-targets.json:/etc/prometheus/kafka-targets.json:ro
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+    ports: ["127.0.0.1:19090:9090"]

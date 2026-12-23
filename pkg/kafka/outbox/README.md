@@ -48,7 +48,7 @@ err := databaseManager.Transaction(ctx, func(ctx context.Context) error {
 - **顺序**：`Concurrency` 默认 1，大致按写入顺序发布；失败重试的消息会排到后续消息之后，多实例 Relay 之间也不保证顺序。需要按 Key 严格有序时不要依赖 Relay 顺序，由消费者按版本号或时间戳处理乱序。
 - **时延**：消息在事务提交后、下一次轮询（默认 200ms）内被领取；空闲时每个 Relay 每轮询间隔查询一次外盒表。
 - **追踪**：`Write` 把当前 trace 上下文保存在外盒任务中，Relay 执行时恢复，经 `ManagedProducer` 注入 Kafka Header，消费端可串联到写入时的请求。
-- **表与清理**：外盒表按 [数据库 Queue](../../../contrib/queue/database/README.md) 的模型迁移；默认成功即删除，失败记录需要监控（`FoundationQueueRuntimeFailure`、失败任务数）和定期处理。
+- **表与清理**：外盒表按 [数据库 Queue](../../../contrib/queue/database/README.md) 的模型迁移；默认成功即删除，失败记录需要监控（`queue_consumer_runtime_failures_total`、失败任务数）和定期处理。
 
 ```mermaid
 sequenceDiagram

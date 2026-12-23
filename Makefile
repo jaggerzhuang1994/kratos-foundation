@@ -30,14 +30,7 @@ else ifeq ($(GOHOSTOS)-$(GOHOSTARCH),linux-arm64)
 PROTOC_PLATFORM := linux-aarch_64
 endif
 
-# 镜像版本与本地演示环境保持一致。
-PROMETHEUS_IMAGE ?= prom/prometheus:v3.5.5
-BLACKBOX_IMAGE ?= prom/blackbox-exporter:v0.28.0
-ALERTMANAGER_IMAGE ?= prom/alertmanager:v0.28.1
-OBSERVABILITY_COMPOSE := docker compose -f test/observability/compose.yaml
-COMPONENTS_COMPOSE := $(OBSERVABILITY_COMPOSE) -f test/components/compose.yaml
-PROMETHEUS_URL ?= http://127.0.0.1:19090
-APP_POD_LABEL ?= pod_name
+COMPONENTS_COMPOSE := docker compose -f test/components/compose.yaml
 
 # ==================== 协议定义 ====================
 PROTO_OUT := ./proto/kratos_foundation_pb
@@ -143,7 +136,7 @@ vulncheck: $(GOVULNCHECK) ## 用根 go.mod 的工具链逐模块扫描可达的�
 	done
 
 # ==================== 测试 ====================
-.PHONY: test race verify test-components test-business test-external test-components-external
+.PHONY: test race verify test-components test-business test-external test-components-external test-metrics
 # 要求每个含 Go 源文件的包都有可运行的 TestXxx，且手写函数不存在 0% 覆盖。
 # 测试只完整执行一次：竞态检测与覆盖率合在同一轮（-race 时覆盖率模式自动为 atomic），不再单独跑 race。
 # TestXxx 检查每个模块只调用一次 go test -list，由 go 并行编译，不再逐个包串行链接。
@@ -168,6 +161,9 @@ race: ## 逐模块单独运行竞态检测（make test 已包含，供只想跑�
 
 verify: test vet ## 无需外部服务的完整校验（test 含竞态检测与覆盖门禁 + vet）
 
+test-metrics: ## 用默认 Provider 校验指标目录，可用 METRICS_FILE 指定 /metrics 文本样本
+	FOUNDATION_TEST_METRICS_FILE="$(if $(METRICS_FILE),$(abspath $(METRICS_FILE)))" go test -count=1 -run '^TestMetricsCatalog$$' -v ./pkg/metrics
+
 test-components: ## 自包含的组件集成用例（配置、事务、客户端、Job、Log、Server、GORM 队列）
 	go test -race -count=1 -timeout=2m ./pkg/config ./pkg/database ./pkg/client ./pkg/job ./pkg/log ./pkg/server ./contrib/queue/database/gorm -run '^TestIntegration' -v
 
@@ -181,37 +177,15 @@ test-external: ## 在隔离 Docker 中运行真实 MySQL/Redis/Kafka/Consul 集�
 test-components-external: ## 同上，只运行功能与竞态用例
 	./test/external/run.sh --functional-only
 
-# ==================== 监控面板与规则 ====================
-.PHONY: test-observability observability-up observability-down observability-smoke observability-render
-test-observability: ## 校验 Prometheus 配置、告警规则测试与 Grafana 面板查询（需要 Docker）
-	docker run --rm -v "$(CURDIR)/observability/prometheus:/etc/blackbox:ro" $(BLACKBOX_IMAGE) --config.file=/etc/blackbox/blackbox.yaml --config.check
-	$(OBSERVABILITY_COMPOSE) config --quiet
-	$(COMPONENTS_COMPOSE) config --quiet
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/repo:ro" -w /repo $(PROMETHEUS_IMAGE) check rules observability/prometheus/alerts.yaml
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/repo:ro" -w /repo $(PROMETHEUS_IMAGE) check config --syntax-only observability/prometheus/standalone.yaml test/observability/prometheus/prometheus.yaml
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/repo:ro" -w /repo $(PROMETHEUS_IMAGE) test rules test/observability/prometheus/alerts.test.yaml
-	test/observability/check_alertmanager.sh $(ALERTMANAGER_IMAGE)
-	python3 test/observability/check_dashboards.py $(if $(PROMTOOL_CONTAINER),--container $(PROMTOOL_CONTAINER),)
-
-observability-up: ## 启动本地示例应用、Prometheus、Grafana（http://127.0.0.1:13000）
-	$(OBSERVABILITY_COMPOSE) up --build -d
-
-observability-down: ## 停止本地监控演示（保留数据卷）
-	$(COMPONENTS_COMPOSE) down
-
-observability-smoke: ## 用真实 Prometheus 执行面板查询，例如 PROMETHEUS_URL=http://prom:9090
-	python3 test/observability/smoke.py --prometheus-url "$(PROMETHEUS_URL)" --app-pod-label "$(APP_POD_LABEL)" $(if $(COMPONENTS),--components "$(COMPONENTS)",) $(if $(GRAFANA_URL),--grafana-url "$(GRAFANA_URL)",)
-
-observability-render: ## 把面板与规则打包为 ConfigMap/PrometheusRule 到 /tmp/foundation-monitoring（不部署）
-	python3 observability/kubernetes/render.py --namespace monitoring --release monitoring --output /tmp/foundation-monitoring
-
 # ==================== 组件演示 ====================
-.PHONY: components-up components-exercise
-components-up: ## 在监控演示上叠加 components 示例及 Redis、Kafka、OSS 模拟服务
+.PHONY: components-up components-down components-exercise
+components-up: ## 启动示例及其依赖，供本地指标验证
 	mkdir -p test/components/.runtime
 	cp examples/components/configs/config.yaml test/components/.runtime/config.yaml
 	$(COMPONENTS_COMPOSE) up --build -d
-	$(COMPONENTS_COMPOSE) kill -s SIGHUP prometheus
+
+components-down: ## 停止并移除本地组件示例容器
+	$(COMPONENTS_COMPOSE) down
 
 components-exercise: ## 驱动 components 示例并核对真实指标增量
 	python3 test/components/exercise.py

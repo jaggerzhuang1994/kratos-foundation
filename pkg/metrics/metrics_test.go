@@ -3,10 +3,16 @@ package metrics
 import (
 	"context"
 	"math"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jaggerzhuang1994/kratos-foundation/v2/pkg/appinfo"
 	clientprometheus "github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -228,6 +234,94 @@ func TestRuntimeCostMetricsExported(t *testing.T) {
 		if !names[name] {
 			t.Errorf("runtime metric %s not exported", name)
 		}
+	}
+}
+
+// TestMetricsCatalog 以实际导出名核对目录。可传入应用抓取样本，覆盖按需启用的组件。
+func TestMetricsCatalog(t *testing.T) {
+	data, err := os.ReadFile("catalog.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		kind   string
+		labels []string
+	}
+	catalog := make(map[string]entry)
+	for line := range strings.Lines(string(data)) {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		cells := strings.Split(strings.TrimSuffix(strings.TrimSpace(line), " |"), " | ")
+		if len(cells) != 5 || cells[2] == "" || cells[4] == "" {
+			t.Fatalf("invalid catalog row: %s", line)
+		}
+		name := strings.Trim(cells[0], "| `")
+		if _, exists := catalog[name]; exists {
+			t.Fatalf("duplicate metric %q", name)
+		}
+		item := entry{kind: cells[1]}
+		if cells[3] != "—" {
+			item.labels = strings.Split(cells[3], ", ")
+		}
+		catalog[name] = item
+	}
+
+	provider, cleanup, err := NewProvider(appinfo.New("catalog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	families, err := provider.PrometheusGatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(family *dto.MetricFamily) {
+		name := family.GetName()
+		item, ok := catalog[name]
+		if !ok || !strings.EqualFold(item.kind, family.GetType().String()) {
+			t.Errorf("%s: exported %s, catalog %q", name, family.GetType(), item.kind)
+		}
+		// Resource 标签由环境和应用身份决定，其他指标允许附加常量标签。
+		if name == "target_info" {
+			return
+		}
+		for _, sample := range family.GetMetric() {
+			for _, key := range item.labels {
+				if !slices.ContainsFunc(sample.GetLabel(), func(p *dto.LabelPair) bool { return p.GetName() == key }) {
+					t.Errorf("%s: missing label %q", name, key)
+					return
+				}
+			}
+		}
+	}
+	for _, f := range families {
+		check(f)
+	}
+	if path := os.Getenv("FOUNDATION_TEST_METRICS_FILE"); path != "" {
+		body, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = body.Close() })
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		samples, err := parser.TextToMetricFamilies(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matched := 0
+		for name, f := range samples {
+			if _, ok := catalog[name]; !ok {
+				t.Logf("outside catalog: %s", name)
+				continue
+			}
+			check(f)
+			matched++
+		}
+		if matched == 0 {
+			t.Fatal("no catalog metrics in sample")
+		}
+		t.Logf("matched %d of %d sampled families", matched, len(samples))
 	}
 }
 

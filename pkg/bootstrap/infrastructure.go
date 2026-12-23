@@ -123,8 +123,7 @@ func NewMetricsBootstrap(spec *app.Spec, meter metrics.Metrics, pusher *metrics.
 	if err != nil {
 		return MetricsBootstrap{}, fmt.Errorf("register app_ready metric: %w", err)
 	}
-	// panic 被恢复、配置/策略被拒绝等事件原先只有日志；按事件名计数后可直接告警（FoundationPanicRecovered、
-	// FoundationConfigRejected）。事件名是框架代码中的固定常量，标签基数可控。
+	// 按固定事件名统计已恢复的 panic 和被拒绝的配置或策略。
 	events, err := meter.Int64Counter("log_events_total",
 		metric.WithDescription("Warn-or-higher log events that indicate a recovered panic or a rejected configuration, by event name."))
 	if err != nil {

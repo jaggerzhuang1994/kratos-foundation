@@ -22,4 +22,4 @@
 - **幂等**：Kafka 与队列都是至少一次处理；示例用 Redis `INCR+EXPIRE` 的 Lua 原子计数模拟“首次失败、重试成功”，业务应按自身数据设计幂等。
 - **事务边界**：数据库事务不覆盖 Redis、OSS、Kafka；示例失败时有界清理已写入的资源，不提供跨组件事务，不能把重放整次请求当作补偿。
 - **日志**：业务日志统一使用注入的 Logger，按模块区分（`demo`、`data`、`messaging`、`maintenance`），逐条成功为 DEBUG，阶段汇总为 INFO，处理边界失败为 ERROR。
-- **指标**：请求、数据库、Redis、Kafka、队列、锁、OSS、Job 的指标由各组件自动产生，业务只补充低基数的业务指标；面板见 [observability](../../observability/README.md)。
+- **指标**：请求、数据库、Redis、Kafka、队列、锁、OSS、Job 的指标由各组件自动产生，业务只补充低基数的业务指标。见[指标目录](../../pkg/metrics/catalog.md)。

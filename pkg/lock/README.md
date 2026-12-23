@@ -49,7 +49,7 @@ flowchart TD
     L --> M
 ```
 
-组件面板和采集前提见 [组件指标说明](../../observability/components.md)。
+指标名称与采集前提见[锁指标目录](../metrics/catalog.md#锁)。
 
 ## 集成测试与边界用法
 

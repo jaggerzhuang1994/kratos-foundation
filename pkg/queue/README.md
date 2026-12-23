@@ -139,7 +139,7 @@ Start 阻塞运行且实例只能启动一次。进入消费阶段记录一次 `
 
 ### 存储故障与写回
 
-领取或确认时的存储故障（断连、存储操作超时、主从切换、损坏记录）不退出 Worker：该循环记录 `WARN queue.storage.retrying`（字段 failures、retry_after、error）并累加 `queue_consumer_runtime_failures_total`，按 500ms 起倍增、上限 30s 退避后重试，恢复后记录一次 `INFO queue.storage.recovered`；未确认的任务由租约到期重新领取，不把存储失败当作成功确认。只有 Store 返回不满足契约的领取结果（实现缺陷）时，Worker 记录 `ERROR queue.storage.failed` 并退出，交由应用统一停机。持续的存储故障由 FoundationQueueRuntimeFailure 告警暴露。损坏记录的隔离与修复方式见对应 Store 文档。
+领取或确认时的存储故障（断连、存储操作超时、主从切换、损坏记录）不退出 Worker：该循环记录 `WARN queue.storage.retrying`（字段 failures、retry_after、error）并累加 `queue_consumer_runtime_failures_total`，按 500ms 起倍增、上限 30s 退避后重试，恢复后记录一次 `INFO queue.storage.recovered`；未确认的任务由租约到期重新领取，不把存储失败当作成功确认。只有 Store 返回不满足契约的领取结果（实现缺陷）时，Worker 记录 `ERROR queue.storage.failed` 并退出，交由应用统一停机。可按 `queue_consumer_runtime_failures_total` 监控持续的存储故障。损坏记录的隔离与修复方式见对应 Store 文档。
 
 任务头包含有效 `traceparent` 时，任务开始、处理器上下文、重试、失败、结束和写回故障日志均带 `dispatch.trace.id`。用它回查生产者，用 `task.id` 和 `trace.id` 关联各次消费。任务头缺失或无效时，Worker 启动上下文的 Span 不参与投递关联和采样。
 
@@ -220,7 +220,7 @@ Database Store 支持与业务数据同事务投递：业务 Repo.Insert 必须�
 
 在仓库根目录执行 `make verify`（所有模块的 test/vet/race）与 `make lint`。Redis Lua 需要真实服务测试，隔离入口是 `make test-external`；数据库队列完整 Repo 的真实服务测试由业务提供，框架在 `pkg/database` 的 SQLite 测试中验证同事务投递的提交、回滚和可见性；队列包普通测试使用确定性存储/Repo 替身，不会自行启动服务。详细范围见 [外部服务验证](../../test/external/README.md)。旧 Redis Streams 无自动数据转换。
 
-共享 Grafana 组件面板、指标名称与采集边界见 [组件指标说明](../../observability/components.md)。
+指标名称、标签与采集前提见[指标目录](../metrics/catalog.md#队列)。
 
 ## 持久化积压统计
 

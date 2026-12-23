@@ -281,7 +281,7 @@ func boot(_ bootstrap.InfrastructureBootstrap, spec *bootstrap.Spec, s *shop) (b
 	case roleDaemon:
 		spec.RegisterRuntime(&statsDaemon{shop: s, stop: make(chan struct{})})
 		spec.Job().RegisterDaemon("heartbeat", job.TaskFunc(s.heartbeat))
-		// 每 5 分钟的前 40 秒依赖检查失败，演示就绪摘除与面板上的就绪率变化。
+		// 每 5 分钟的前 40 秒依赖检查失败，演示就绪摘除与就绪指标变化。
 		spec.Health().Checks(server.ReadinessCheck{Name: "upstream-window", Check: func(context.Context) error {
 			if time.Now().Minute()%5 == 0 && time.Now().Second() < 40 {
 				return errors.New("maintenance window")

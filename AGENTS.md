@@ -26,7 +26,7 @@ internal/<capability>/             至少两个领域复用的私有能力与测
 proto/、third_party/               内部协议及共享 include 协议
 cmd/protoc-gen-*/                  独立 Go 模块的代码生成器
 examples/                          用法示例代码（可编译，不负责运行环境）
-observability/                     Grafana 面板、Prometheus 规则与接入说明
+pkg/metrics/catalog.md             面向应用和 agent 的 Prometheus 指标目录
 test/                              可在本地运行的测试环境与脚本
 ```
 
@@ -62,7 +62,7 @@ test/                              可在本地运行的测试环境与脚本
 - **【必须】** 字段只带排障必需信息（通常 ≤5 个）：错误用 `error`，分类原因 `reason`，耗时 `duration`（`time.Duration`），预算 `timeout`，次数 `attempt`/`attempts`；`ts`、`caller`、`module`、服务身份与 trace 由 Logger 自动附加，不重复写入。
 - **【必须】** 级别：生命周期与成功的配置变更 INFO；可自动恢复的异常与重试 WARN；需要人工介入的失败 ERROR；逐条高频明细 DEBUG。同一错误只在能决定处理方式的边界记录一次。
 - **【禁止】** 记录密码、令牌、密钥、证件号、完整手机号等敏感信息；把用户 ID、请求 ID 等高基数值作为指标标签。
-- **【必须】** 修改指标名称或标签时同步更新 `observability/` 下的面板、规则及 `test/observability` 的断言。
+- **【必须】** 增删指标、调整标签或统计口径、升级采集库时，同步核对 `pkg/metrics/catalog.md` 的指标族、类型、单位、标签和生效条件。保持目录为唯一清单，不维护预设面板和告警。
 
 ## 5. 测试
 
@@ -102,7 +102,7 @@ test/                              可在本地运行的测试环境与脚本
 | Wire 组装、Bootstrap | `make generate`、`make test-business` |
 | 依赖 | `go mod tidy`、`make vulncheck`、`make verify` |
 | proto / 配置协议 | `make proto` 并检查 `config.schema.json` 差异 |
-| 面板、规则、指标 | `make test-observability`（需要 Docker） |
+| 指标 | `make test-metrics`，涉及组件采集时运行 [组件回归](test/components/README.md) |
 | 纯文档 | 核对事实、示例与链接，`git diff --check` |
 | 发布前 | `make changelog RELEASE=vX.Y.Z` 整理发布节并提交，再 `make verify-release`；外部服务相关改动加 `make test-external`；打 tag 后运行 `make changelog` 刷新提交记录 |
 
